@@ -24,7 +24,14 @@ You bring one finding in your own code. sec-loop gets a second opinion that cann
 
 ## Install
 
-sec-loop is not published yet. Load it from a local checkout:
+From Claude Code, add the repository as a marketplace and install from it:
+
+```text
+/plugin marketplace add karenrebecag/sec-loop
+/plugin install sec-loop@sec-loop
+```
+
+Or load it from a local checkout:
 
 ```bash
 claude --plugin-dir /path/to/sec-loop
