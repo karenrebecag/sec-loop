@@ -1,6 +1,6 @@
 # Credits
 
-sec-loop is built on ideas from open source projects and published research. Nothing here is copied from them: each behavior was written again for this plugin, and this file says where the idea came from. If you like a part of sec-loop, the project behind it deserves the star.
+sec-loop is built on ideas from open source projects and published research. Each behavior was written again for this plugin, and this file says where it came from. Two things are used as they are and not rewritten: the gitleaks rule set, which is converted by a script from their published configuration, and the MCP SDK, which is the plugin's one dependency. If you like a part of sec-loop, the project behind it deserves the star.
 
 ## Projects
 
@@ -12,7 +12,9 @@ sec-loop is built on ideas from open source projects and published research. Not
 | [trailofbits/skills](https://github.com/trailofbits/skills): `variant-analysis` | Matching the known instance exactly first, then widening one step at a time | `agents/variant-hunter.md` |
 | [anthropics/claude-code-security-review](https://github.com/anthropics/claude-code-security-review) | The list of finding types that are usually noise, and the precedents for judging them | `references/false-positive-checks.md` |
 | [SameerKhan/model-crosscheck](https://github.com/SameerKhan/model-crosscheck) | Scanning everything that leaves the machine, failing closed, and printing the position of a hit but never its text | `scripts/lib/scan.mjs`, `skills/judge` step 2 |
-| [gitleaks](https://github.com/gitleaks/gitleaks) | The well-known token formats the scan rules cover | `scripts/lib/scan.mjs` |
+| [gitleaks](https://github.com/gitleaks/gitleaks) | Its detection engine, ported step by step from `detect/detect.go` and `detect/codec`, and its default rule set at v8.30.1, converted from `config/gitleaks.toml` | `scripts/lib/detect.mjs`, `scripts/lib/codec.mjs`, `scripts/lib/rules/gitleaks.json` |
+| [sandstream/kit](https://github.com/sandstream/kit) | Shipping gitleaks' rules as pinned data with a generator that refuses any expression it cannot translate exactly | `scripts/build/gitleaks-rules.mjs`, `scripts/lib/goregex.mjs` |
+| [modelcontextprotocol/typescript-sdk](https://github.com/modelcontextprotocol/typescript-sdk) | The MCP server that exposes the judge, used as a dependency | `scripts/mcp-server.mjs` |
 | [openai/codex-plugin-cc](https://github.com/openai/codex-plugin-cc) | A review prompt that demands grounding: no invented files or lines, and an honest "nothing found" | `skills/judge/references/judge-prompt.md` |
 | [cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill) | A "needs validation" state instead of forcing every finding into real or not real, and a verifier that is independent of the finder | `NEEDS CODE` verdict, `unverified` status |
 | [KeygraphHQ/shannon](https://github.com/KeygraphHQ/shannon) | Requiring proof of impact, not just a reachable code path, before a finding counts | `skills/loop` step 1 (oracle) |

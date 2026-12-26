@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- The judge is an MCP tool, `judge_finding`. The Abliterator key is a plugin option kept in the keychain instead of an environment variable.
+- The checks on what leaves the machine run in code inside that tool: scope, packet location and size, credentials, and opinions in the packet.
+- The secret scan is a port of gitleaks 8.30.1: 222 rules, entropy thresholds, allowlists, and decoding of encoded text. The gitleaks binary is no longer used.
+- The hook denies edits to protected files in permission modes that cannot prompt.
+- Node.js 20 or later is required, and there is one dependency, `@modelcontextprotocol/server`.
+
 ## 0.1.0
 
 First version.
