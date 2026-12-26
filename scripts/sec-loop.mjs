@@ -9,6 +9,7 @@ import { evaluateScope, readScope } from './lib/scope.mjs'
 import { EXIT } from './lib/assess.mjs'
 import { PlanError } from './lib/plan.mjs'
 import { runPlan, scaffoldPlan } from './lib/validate.mjs'
+import { HuntError, runHunt } from './lib/hunt.mjs'
 import { checkVerification } from './lib/verification.mjs'
 
 const USAGE = `Usage: sec-loop.mjs <command>
@@ -20,6 +21,10 @@ const USAGE = `Usage: sec-loop.mjs <command>
   check <record.json>         check a verification record: every phase present, every cited
                               line quoted as it is in the file, and a verdict that follows
                               from the gates (exit 0 ok, 1 problems listed)
+  hunt <hunt.json>            run a variant hunt's search ladder on the baseline and on the
+                              fix: every rung must still match the known instance, and
+                              every candidate must be triaged (prints JSON; exit 0 complete,
+                              1 not, 64 invalid hunt)
   plan <finding id> [options]  write .sec-loop/plans/<id>/plan.json with the baseline, the
                               patch and the locked tests pinned, ready for checks
       --summary <text>        one line describing the finding (required the first time)
@@ -98,6 +103,18 @@ function commandCheck(root, file) {
   process.exit(problems.length > 0 ? 1 : 0)
 }
 
+function commandHunt(root, file) {
+  if (!file) fail('hunt needs the path of a hunt file')
+  try {
+    const result = runHunt(root, JSON.parse(readFileSync(resolve(root, file), 'utf8')))
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
+    process.exit(result.complete ? 0 : 1)
+  } catch (error) {
+    if (error instanceof HuntError || error instanceof PlanError || error instanceof SyntaxError) fail(error.message, EXIT.invalid)
+    throw error
+  }
+}
+
 function commandPlan(root, args) {
   const options = parseOptions(args, ['--summary', '--base', '--patched'], ['--refresh'])
   const caseId = options._[0]
@@ -132,6 +149,7 @@ if (command === 'scope') commandScope(root)
 else if (command === 'scan') commandScan(rest)
 else if (command === 'lock') commandLock(root, rest[0])
 else if (command === 'check') commandCheck(root, rest[0])
+else if (command === 'hunt') commandHunt(root, rest[0])
 else if (command === 'plan') commandPlan(root, rest)
 else if (command === 'validate') await commandValidate(root, rest)
 else if (command === 'judge') {

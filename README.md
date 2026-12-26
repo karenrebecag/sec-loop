@@ -17,7 +17,7 @@ You bring one finding in your own code. sec-loop gets a second opinion that cann
 | 2. Two verdicts | Claude's own, written as a record whose code quotes are checked; then a second model's, which never sees the first | `sec-loop.mjs check`, the judge, then you |
 | 3. Red test | A regression test fails on the oracle, then its hash is locked | `regression-test` agent, `sec-loop.mjs lock` |
 | 4. Fix | The root cause is fixed in production code only | Claude |
-| 5. Variants | A separate agent looks for the same bug elsewhere and tries to get around the fix | `variant-hunter` agent |
+| 5. Variants | The same root cause is searched for across the repository, before and after the fix | `sec-loop.mjs hunt` |
 | 6. Validate | Seven kinds of check run on the baseline and on the patch, in isolated checkouts | `sec-loop.mjs validate` |
 | 7. Record | Verdicts, test path, and the validation result go into `.sec-loop/findings/` | Claude |
 
@@ -41,6 +41,8 @@ Before the first run, create `.sec-loop/scope.json` in your repository from [`sk
 
 **`sec-loop:verify`** answers "is this finding real?" on its own. It traces the data flow, checks exploitability and impact, writes a proof of concept, argues against itself with a fixed list of questions, and decides six gates. The answer is a JSON record, and `sec-loop.mjs check` accepts it only when every phase is there, every line of code it cites says what the record quotes, and the verdict follows from the gates. A finding cannot be dismissed without pointing at the line that makes it safe.
 
+**`sec-loop:variants`** answers "where else is this bug, and is the fix complete?". It names the root cause, writes a search pattern that matches exactly the known instance, and widens it one element at a time. `sec-loop.mjs hunt` runs that ladder over the code before and after the fix: a wider pattern that no longer finds the original bug is refused, every candidate has to be triaged, and confirmed variants the fix did not reach are listed. The hunt file doubles as a regression rule.
+
 **`sec-loop:judge`** gives the blind second opinion on its own. Claude can call it when you ask whether a finding is real. It answers `CORRECT`, `FALSE POSITIVE`, `NUANCED`, or `NEEDS CODE`, with a five-item evidence checklist and the one thing that would change its mind.
 
 With an Abliterator key configured, the judge is the plugin's own `judge_finding` tool, which asks a model from a different family and returns the verdict as validated JSON with the cost of the call. The tool refuses to send anything when the repository has no valid scope file, when the packet holds a credential, or when the packet states an opinion about the finding. Without a key the judge is a fresh-context agent on your session's model, and it says that the opinion is blind but not independent.
@@ -52,6 +54,7 @@ node scripts/sec-loop.mjs scope                 # is there a valid authorization
 node scripts/sec-loop.mjs scan packet.md        # any secret in what is about to be sent?
 node scripts/sec-loop.mjs check .sec-loop/verifications/F-001.json   # is the verification complete, and are its quotes real?
 node scripts/sec-loop.mjs lock test/idor.test.mjs
+node scripts/sec-loop.mjs hunt .sec-loop/hunts/F-001.json            # where else is it, and did the fix reach it?
 node scripts/sec-loop.mjs plan F-001 --summary "getNote returns any user's note"
 node scripts/sec-loop.mjs validate .sec-loop/plans/F-001/plan.json
 ```
