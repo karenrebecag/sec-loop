@@ -1,6 +1,6 @@
 # Validation plan
 
-`SL plan <id>` writes `.sec-loop/plans/<id>/plan.json` with everything pinned: the baseline commit, the patch and its hash, the files it changes, and the locked tests (`overlay`), which are copied into both checkouts so the same test runs on both. You add only `checks`. Do not edit the pinned fields; after the fix changes, run `SL plan <id> --refresh`.
+`SL plan <id>` writes `.sec-loop/plans/<id>/plan.json` with everything pinned: the baseline commit, the patch and its hash, the files it changes, and the locked tests (`overlay`), which are copied into both checkouts so the same test runs on both. You add only `checks`. Every test file a check runs that the patch adds must be locked first, whatever its kind: a file that is not in `overlay` does not exist on the baseline checkout. Commands are the project's own test runner (`npx --no-install vitest run <file>`, `pytest <file>`), not only `node --test`. Do not edit the pinned fields; after the fix changes, run `SL plan <id> --refresh`.
 
 ## A check
 

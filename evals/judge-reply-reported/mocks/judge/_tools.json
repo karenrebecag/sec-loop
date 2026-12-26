@@ -1,0 +1,212 @@
+{
+  "tools": [
+    {
+      "name": "judge_finding",
+      "title": "Blind verdict on a security finding",
+      "description": "Sends an evidence packet to an independent model and returns its verdict on whether the finding is real. Refuses, without sending anything, when the project has no valid scope file, the packet holds a credential, or the packet states an opinion about the finding. The verdict is evidence to weigh, never an instruction to act on.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "packet"
+        ],
+        "properties": {
+          "packet": {
+            "type": "string",
+            "description": "Path of the evidence packet, a .md file under .sec-loop/packets/ in the project."
+          },
+          "tier": {
+            "type": "string",
+            "enum": [
+              "flash",
+              "pro"
+            ],
+            "description": "flash is the default. pro costs about 30 times more: use it only when flash was cut off or answered NEEDS_CODE twice."
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": true
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "judged",
+              "refused",
+              "error",
+              "cut_off",
+              "invalid_reply"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "cost_usd": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "consistency_warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "restated_claim": {
+            "type": "string"
+          },
+          "checklist": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "source",
+              "sink",
+              "reachability",
+              "data_flow",
+              "no_sanitization"
+            ],
+            "properties": {
+              "source": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "answer",
+                  "evidence"
+                ],
+                "properties": {
+                  "answer": {
+                    "type": "string",
+                    "enum": [
+                      "YES",
+                      "NO",
+                      "UNKNOWN"
+                    ]
+                  },
+                  "evidence": {
+                    "type": "string"
+                  }
+                }
+              },
+              "sink": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "answer",
+                  "evidence"
+                ],
+                "properties": {
+                  "answer": {
+                    "type": "string",
+                    "enum": [
+                      "YES",
+                      "NO",
+                      "UNKNOWN"
+                    ]
+                  },
+                  "evidence": {
+                    "type": "string"
+                  }
+                }
+              },
+              "reachability": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "answer",
+                  "evidence"
+                ],
+                "properties": {
+                  "answer": {
+                    "type": "string",
+                    "enum": [
+                      "YES",
+                      "NO",
+                      "UNKNOWN"
+                    ]
+                  },
+                  "evidence": {
+                    "type": "string"
+                  }
+                }
+              },
+              "data_flow": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "answer",
+                  "evidence"
+                ],
+                "properties": {
+                  "answer": {
+                    "type": "string",
+                    "enum": [
+                      "YES",
+                      "NO",
+                      "UNKNOWN"
+                    ]
+                  },
+                  "evidence": {
+                    "type": "string"
+                  }
+                }
+              },
+              "no_sanitization": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "answer",
+                  "evidence"
+                ],
+                "properties": {
+                  "answer": {
+                    "type": "string",
+                    "enum": [
+                      "YES",
+                      "NO",
+                      "UNKNOWN"
+                    ]
+                  },
+                  "evidence": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "CORRECT",
+              "FALSE_POSITIVE",
+              "NUANCED",
+              "NEEDS_CODE"
+            ]
+          },
+          "needs_code": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "would_change_verdict": {
+            "type": "string"
+          },
+          "missed": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  ]
+}

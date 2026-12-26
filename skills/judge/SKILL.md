@@ -35,7 +35,7 @@ Continue only after `SCAN: CLEAN`. On `SCAN: HIT`, fix the named lines and scan 
 
 Use the first of these that is available, and say which one you used.
 
-1. **The `judge_finding` tool of this plugin** (`mcp__plugin_sec-loop_judge__judge_finding`). Pass the packet path and nothing else; it adds the judge prompt itself. It spends the user's Abliterator credit, about a tenth of a cent per call on the default tier: say so before the first call. Read `status` in the result:
+1. **The `judge_finding` tool of this plugin** (`mcp__plugin_sec-loop_judge__judge_finding`). Pass the packet path and nothing else; it adds the judge prompt itself. It spends the user's Abliterator credit, under half a cent per call on the default tier for a packet of a few hundred lines: say so before the first call. Read `status` in the result:
    - `judged`: go to step 4. Report `model`, `cost_usd`, and every entry of `consistency_warnings`.
    - `refused`: nothing was sent. Fix what `reason` names (`secret_hits` and `opinion_lines` give the packet lines) and call again. If the reason is that no key is configured, tell the user and go to option 2.
    - `cut_off` or `invalid_reply`: call once more. If it happens again, ask the user before using `tier: "pro"`, which costs about 30 times more.

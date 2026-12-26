@@ -58,7 +58,7 @@ Fix the root cause in the shared function every caller goes through, not at one 
 
 ## 5. Variants
 
-Run the `sec-loop:variants` skill on the finding and its fix. Go on only when `SL hunt` reports the hunt complete. For each variant it confirms, and each one listed under `open_after_fix`: extend the fix, and have the `sec-loop:regression-test` agent write a test for it in a new file (the locked one stays as it is), then lock that file too. List what it could not check under "Not verified" in the finding file.
+Run the `sec-loop:variants` skill on the finding and its fix. Go on only when `SL hunt` reports the hunt complete. For each variant it confirms, and each one listed under `open_after_fix`: extend the fix, and have the `sec-loop:regression-test` agent write a test for it in a new file (the locked one stays as it is), then lock that file too. List what it could not check under "Not verified" in the finding file. A hunt that confirms nothing still leaves step 6 needing a `variant` check: have the agent write one that reaches the same invariant through another caller of the fixed function.
 
 ## 6. Validate
 

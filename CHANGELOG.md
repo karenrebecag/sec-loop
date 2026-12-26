@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The loop, plan reference and test agent say what a full run on a TypeScript project had to guess: lock every test a check runs, use the project's test runner, write a variant check even when the hunt confirms none, and expect `undefined` for the marker outside `validate`. The judge skill states the measured cost.
+- New eval case `judge-reply-reported`, with a mock of `judge_finding` built from the real tool schema, so the suite covers the path where the judge tool answers.
 - The judge is an MCP tool, `judge_finding`. The Abliterator key is a plugin option kept in the keychain instead of an environment variable.
 - The checks on what leaves the machine run in code inside that tool: scope, packet location and size, credentials, and opinions in the packet.
 - The secret scan is a port of gitleaks 8.30.1: 222 rules, entropy thresholds, allowlists, and decoding of encoded text. The gitleaks binary is no longer used.
