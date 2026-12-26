@@ -17,5 +17,13 @@
     "hosts": [
       "abliterator.ai"
     ]
+  },
+  "userConfig": {
+    "abliterator_api_key": {
+      "type": "string",
+      "title": "Abliterator API key",
+      "description": "Used only by the judge tool to ask for a second verdict. Create one at abliterator.ai. Leave it empty to judge with the built-in blind-judge agent instead.",
+      "sensitive": true
+    }
   }
 }

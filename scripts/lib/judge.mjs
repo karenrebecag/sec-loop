@@ -26,6 +26,7 @@ function refused(reason, extra = {}) {
 export async function judgePacket({ root, packetPath, tier = 'flash', apiKey, deps = {} }) {
   const settings = TIERS[tier]
   if (!settings) return refused(`unknown tier "${tier}": use flash or pro`)
+  if (!apiKey) return refused('no Abliterator key is configured: set it with /plugin configure sec-loop, or use the blind-judge agent')
 
   const scope = evaluateScope(readScope(root), (deps.now || Date.now)())
   if (!scope.ok) return refused(`not authorized: ${scope.reason}`)

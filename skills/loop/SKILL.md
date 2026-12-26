@@ -2,6 +2,7 @@
 name: loop
 description: Takes one security finding in the user's own code from claim to closed, with a blind second verdict, a locked regression test, a fix, and proof that the test was red before the fix and is green after it. Use when the user wants a finding fixed and verified, not just patched.
 disable-model-invocation: true
+allowed-tools: Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/sec-loop.mjs" *)
 argument-hint: "[finding: file, claim, and how it shows]"
 ---
 

@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "judge": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/mcp-server.mjs"],
+      "env": {
+        "SEC_LOOP_ABLITERATOR_KEY": "${user_config.abliterator_api_key}"
+      }
+    }
+  }
+}
