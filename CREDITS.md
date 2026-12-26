@@ -1,0 +1,39 @@
+# Credits
+
+sec-loop is built on ideas from open source projects and published research. Nothing here is copied from them: each behavior was written again for this plugin, and this file says where the idea came from. If you like a part of sec-loop, the project behind it deserves the star.
+
+## Projects
+
+| Project | What sec-loop took from it | Where it shows up |
+|---|---|---|
+| [abliterator-plugin](https://github.com/yutatsukahara36/abliterator-plugin) by Yuta Tsukahara | Withholding the first reviewer's verdict from the second model, asking "what would change the verdict", and showing both opinions side by side | `skills/judge` |
+| [trailofbits/skills](https://github.com/trailofbits/skills): `fp-check` | Restating the claim before any analysis, and tracing the whole validation chain before calling something a bug | `skills/loop` step 1, `references/false-positive-checks.md` |
+| [trailofbits/skills](https://github.com/trailofbits/skills): `post-patch-validation` | Judging a patch by running the same check on a pinned baseline and on the patched tree | `scripts/lib/verify.mjs` |
+| [trailofbits/skills](https://github.com/trailofbits/skills): `variant-analysis` | Matching the known instance exactly first, then widening one step at a time | `agents/variant-hunter.md` |
+| [anthropics/claude-code-security-review](https://github.com/anthropics/claude-code-security-review) | The list of finding types that are usually noise, and the precedents for judging them | `references/false-positive-checks.md` |
+| [SameerKhan/model-crosscheck](https://github.com/SameerKhan/model-crosscheck) | Scanning everything that leaves the machine, failing closed, and printing the position of a hit but never its text | `scripts/lib/scan.mjs`, `skills/judge` step 2 |
+| [gitleaks](https://github.com/gitleaks/gitleaks) | The well-known token formats the scan rules cover | `scripts/lib/scan.mjs` |
+| [openai/codex-plugin-cc](https://github.com/openai/codex-plugin-cc) | A review prompt that demands grounding: no invented files or lines, and an honest "nothing found" | `skills/judge/references/judge-prompt.md` |
+| [cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill) | A "needs validation" state instead of forcing every finding into real or not real, and a verifier that is independent of the finder | `NEEDS CODE` verdict, `unverified` status |
+| [KeygraphHQ/shannon](https://github.com/KeygraphHQ/shannon) | Requiring proof of impact, not just a reachable code path, before a finding counts | `skills/loop` step 1 (oracle) |
+| [affaan-m/ECC](https://github.com/affaan-m/ECC) | The test-first agent pattern the regression agent descends from | `agents/regression-test.md` |
+
+## Research
+
+| Paper | Finding sec-loop relies on |
+|---|---|
+| [What the Model Cannot See](https://arxiv.org/abs/2612.00086) (arXiv:2612.00086) | Models dismiss real alerts when an unseen function has a reassuring name, and a "needs review" verdict recovers most of them. This is why `NEEDS CODE` exists and why the packet lists what it leaves out. |
+| [Words Speak Louder Than Code](https://arxiv.org/abs/2606.30587) (arXiv:2606.30587) | Framing and a stated prior verdict move a model's security verdict without improving its accuracy. This is why the judge is blind. |
+| [Prompting Strategies and Confidence Filtering in Agentic LLM Vulnerability Detection](https://arxiv.org/abs/2612.35982) (arXiv:2612.35982) | A checklist of concrete exploit evidence separates real findings from wrong ones better than the model's own confidence. This is the five-item checklist in the judge prompt. |
+
+## Related tools
+
+sec-loop starts from a finding you already have. These projects find them:
+
+- [usestrix/strix](https://github.com/usestrix/strix) and [KeygraphHQ/shannon](https://github.com/KeygraphHQ/shannon): autonomous testing of your own applications.
+- [SnailSploit/Claude-Red](https://github.com/SnailSploit/Claude-Red) and [mukul975/Anthropic-Cybersecurity-Skills](https://github.com/mukul975/Anthropic-Cybersecurity-Skills): security methodology as skills.
+- [Semgrep](https://github.com/semgrep/semgrep): static analysis whose alerts make good input for `/sec-loop:loop`.
+
+## Origin
+
+The loop itself (verdict, failing test, fix, same check again) comes from the `/pentest` workflow in [spec-driven-standards](https://github.com/karenrebecag/spec-driven-standards), and the baseline verifier is a rewrite of its `release-verify`.

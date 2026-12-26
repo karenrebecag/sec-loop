@@ -1,0 +1,11 @@
+{
+  "name": "sec-loop",
+  "displayName": "sec-loop",
+  "version": "0.1.0",
+  "description": "Close a security finding with evidence: a blind second verdict, a locked regression test, and proof that the test was red before the fix and is green after it.",
+  "author": {
+    "name": "Karen Rebeca Ortiz"
+  },
+  "license": "MIT",
+  "keywords": ["security", "verification", "regression-test", "second-opinion"]
+}

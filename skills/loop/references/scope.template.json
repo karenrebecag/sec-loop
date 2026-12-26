@@ -1,0 +1,17 @@
+{
+  "authorized_by": "<your name: the owner of this code>",
+  "authorized_at": "<YYYY-MM-DD>",
+  "expires": "<YYYY-MM-DDT00:00:00Z>",
+  "targets": [
+    "local:./"
+  ],
+  "out_of_scope": [
+    "any deployed or shared environment",
+    "any host, account or data that is not yours"
+  ],
+  "rules": [
+    "local code and tests only",
+    "dummy users and fixtures, never real data",
+    "evidence stays in this repository"
+  ]
+}
