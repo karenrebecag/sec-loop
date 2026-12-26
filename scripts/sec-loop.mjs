@@ -9,6 +9,7 @@ import { evaluateScope, readScope } from './lib/scope.mjs'
 import { EXIT } from './lib/assess.mjs'
 import { PlanError } from './lib/plan.mjs'
 import { runPlan, scaffoldPlan } from './lib/validate.mjs'
+import { runAblation } from './lib/ablate.mjs'
 import { HuntError, runHunt } from './lib/hunt.mjs'
 import { checkVerification } from './lib/verification.mjs'
 
@@ -35,6 +36,12 @@ const USAGE = `Usage: sec-loop.mjs <command>
                               run every check of the plan on isolated checkouts of both
                               revisions and write the evidence next to the plan
                               (exit 0 complete, no findings; 1 findings; 10 incomplete;
+                              64 invalid plan or changed inputs)
+  ablate <plan.json> [--allow-env NAME]...
+                              take each part of the patch out of the patched tree on its
+                              own and run the exploit and variant checks again: a check that
+                              stays green whichever part is missing does not exercise the fix
+                              (exit 0 every check anchored; 1 one is not; 10 incomplete;
                               64 invalid plan or changed inputs)
   judge <packet> [--pro]      send an evidence packet to the judge model, after the scope,
                               secret and opinion checks (prints one JSON object;
@@ -142,6 +149,20 @@ async function commandValidate(root, args) {
   }
 }
 
+async function commandAblate(root, args) {
+  const options = parseOptions(args, ['--allow-env'])
+  if (!options._[0]) fail('ablate needs the path of a plan.json')
+  try {
+    const { exitCode, output, result } = await runAblation({ root, planPath: resolve(root, options._[0]), allowEnv: options['allow-env'] || [] })
+    const { status, checks, unobserved_units, test_warnings } = result
+    process.stdout.write(`${JSON.stringify({ status, checks: checks.map(({ id, verdict }) => ({ id, verdict })), unobserved_units, test_warnings: test_warnings.length, output })}\n`)
+    process.exit(exitCode)
+  } catch (error) {
+    if (error instanceof PlanError) fail(error.message, EXIT.invalid)
+    throw error
+  }
+}
+
 const [command, ...rest] = process.argv.slice(2)
 const root = process.cwd()
 
@@ -152,6 +173,7 @@ else if (command === 'check') commandCheck(root, rest[0])
 else if (command === 'hunt') commandHunt(root, rest[0])
 else if (command === 'plan') commandPlan(root, rest)
 else if (command === 'validate') await commandValidate(root, rest)
+else if (command === 'ablate') await commandAblate(root, rest)
 else if (command === 'judge') {
   const packetPath = rest.find((arg) => arg !== '--pro')
   if (!packetPath) fail('judge needs a packet path')

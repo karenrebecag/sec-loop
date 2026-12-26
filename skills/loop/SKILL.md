@@ -93,6 +93,20 @@ It prints one JSON line and writes `report.md`, `result.json`, and the raw outpu
 - Exit 10, `incomplete`: read each gap. `marker_missing` on the baseline means the test never reached its assertion there, so it proves nothing about the bug: fix the test with the user's approval, never the plan.
 - Exit 64: the plan is invalid or the patch changed since it was pinned. Refresh the plan.
 
+Then check that the tests depend on the fix, and not only on the two revisions being different:
+
+```
+SL ablate .sec-loop/plans/<id>/plan.json
+```
+
+It takes each part of the patch out of the patched tree on its own and runs the `exploit` and `variant` checks again, and it reads the test files for the usual ways a test stays green without checking anything. It writes `ablation.json` and `report.md` under `ablation/` next to the plan.
+
+- Exit 0, `anchored`: every check turns red without at least one part of the fix.
+- Exit 1, `unanchored`: a check stays green whichever part is missing. It does not go through the fix. The test is wrong, not the plan: fix it with the user's approval and lock it again.
+- Exit 10, `incomplete`: a check cannot run without a part of the fix, which usually means it calls code the fix added instead of the entry point that existed before.
+
+Whatever the exit, delegate to the `sec-loop:vector-reviewer` agent with the finding file, the locked test, and the `ablation.json`. It ends with `VECTOR: REAL`, `NOT_REAL` or `UNPROVEN`. For each part of this fix it reports as unobserved, have the `sec-loop:regression-test` agent write the missing test in a new file, lock it, add it to the plan as a `variant` check, and run `validate` and `ablate` again.
+
 At most three rounds per finding. After that, stop and report it open.
 
 ## 7. Record
@@ -102,8 +116,9 @@ Append to `.sec-loop/findings/<id>.md`:
 - `Verdicts:` the judge's and yours, one line each.
 - `Regression: <test path>`
 - `Validation:` the JSON line `SL validate` printed, verbatim, and the path of `report.md`.
+- `Ablation:` the JSON line `SL ablate` printed, verbatim, and the reviewer's `VECTOR:` line.
 - `Variants:` confirmed and fixed, and "Not verified".
-- `Status: Closed` only when validation is `complete` with no findings. With findings or gaps it is `Status: Open`, listing each one.
+- `Status: Closed` only when validation is `complete` with no findings, the ablation is `anchored`, and the reviewer said `VECTOR: REAL`. Otherwise it is `Status: Open`, listing each finding, gap and unobserved part.
 
 Report to the user: the status, every finding and gap, what was not verified, and any cost the judge reported. Say that a complete validation still needs their review: it proves what the checks assert and nothing more. Do not commit or push unless asked.
 

@@ -19,6 +19,7 @@ You bring one finding in your own code. sec-loop gets a second opinion that cann
 | 4. Fix | The root cause is fixed in production code only | Claude |
 | 5. Variants | The same root cause is searched for across the repository, before and after the fix | `sec-loop.mjs hunt` |
 | 6. Validate | Seven kinds of check run on the baseline and on the patch, in isolated checkouts | `sec-loop.mjs validate` |
+| 6b. Ablate | Each part of the fix is removed on its own to see whether the tests notice | `sec-loop.mjs ablate`, then the `vector-reviewer` agent |
 | 7. Record | Verdicts, test path, and the validation result go into `.sec-loop/findings/` | Claude |
 
 ## Install
@@ -57,6 +58,7 @@ node scripts/sec-loop.mjs lock test/idor.test.mjs
 node scripts/sec-loop.mjs hunt .sec-loop/hunts/F-001.json            # where else is it, and did the fix reach it?
 node scripts/sec-loop.mjs plan F-001 --summary "getNote returns any user's note"
 node scripts/sec-loop.mjs validate .sec-loop/plans/F-001/plan.json
+node scripts/sec-loop.mjs ablate .sec-loop/plans/F-001/plan.json      # do the tests depend on the fix?
 ```
 
 `plan` pins the baseline commit, the patch, and the locked tests. `validate` then runs every check of the plan in clean checkouts of both revisions and writes a report with the raw output of each run. A plan has seven kinds of check:
@@ -72,6 +74,8 @@ node scripts/sec-loop.mjs validate .sec-loop/plans/F-001/plan.json
 | `suite` | The project's own tests pass on the patch |
 
 The result separates **findings**, which are failures the runs support, from **gaps**, which are evidence that is missing. A check that exits nonzero is not enough to count as reproducing a bug: `exploit` and `variant` checks must print a marker just before their assertion, so a test that died on an import is recorded as a gap and not as a red test. Those checks also cannot find out which revision they are running on.
+
+`ablate` answers a question the two revisions cannot: whether a test that went from red to green depends on the fix. It reverses one hunk of the patch at a time in the patched tree and runs the exploit and variant checks again. A check that stays green whichever hunk is missing does not go through the fix, and a hunk that no check turns red without is listed as unobserved: nothing in the plan would notice it missing. The `vector-reviewer` agent then reads the test against the finding and says whether it enters where the attacker does.
 
 | Exit code | Meaning |
 |---|---|

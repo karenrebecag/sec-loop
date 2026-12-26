@@ -5,6 +5,7 @@
 - The judge is an MCP tool, `judge_finding`. The Abliterator key is a plugin option kept in the keychain instead of an environment variable.
 - The checks on what leaves the machine run in code inside that tool: scope, packet location and size, credentials, and opinions in the packet.
 - The secret scan is a port of gitleaks 8.30.1: 222 rules, entropy thresholds, allowlists, and decoding of encoded text. The gitleaks binary is no longer used.
+- New command `ablate` and agent `vector-reviewer`: each hunk of the fix is removed on its own and the exploit and variant checks run again, so a test that does not depend on the fix, and a part of the fix no test observes, are both reported.
 - New skill `sec-loop:variants` and the command `hunt`: a search ladder calibrated on the known instance, run on the code before and after the fix, with every candidate triaged.
 - New skill `sec-loop:verify` with the agents `data-flow-tracer` and `exploitability-checker`, and the command `check`: a finding is verified phase by phase into a record whose code citations are compared with the files. The loop runs it as the first verdict, before the blind judge.
 - `verify` is replaced by `plan` and `validate`: a pinned plan with seven kinds of check, a reached marker for exploit and variant checks, revision-blind execution, and findings reported apart from gaps.

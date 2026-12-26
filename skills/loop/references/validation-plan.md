@@ -56,3 +56,19 @@ For `behavior`, print only deterministic output: no timestamps, random ids, abso
 `findings` are failures the recorded runs support: the patch needs repair. `gaps` are evidence that is missing or cannot be interpreted. They are separate on purpose, and one does not cancel the other. A failed `control` turns every finding into a gap, since a broken harness explains nothing. `suite` runs on the baseline only when it failed on the patch, to tell a regression from a suite that was already red.
 
 `complete` with no findings means the supplied checks held. It does not mean the checks were the right ones: that is the reviewer's call, and `human_review_required` is always `true`.
+
+## Ablation
+
+`validate` shows that a check is red on one revision and green on the other. `ablate` shows why: it reverses one hunk of the patch at a time in the patched tree and runs the `exploit` and `variant` checks again. Tests, documents and lockfiles are left in place, and a patch of more than 60 hunks is ablated one file at a time.
+
+| Per part | Meaning |
+|---|---|
+| `required` | The check reached its assertion and failed: it observes this part |
+| `unobserved` | The check reached its assertion and passed: it would not notice this part missing |
+| `broken` | The check did not reach its assertion: no conclusion |
+
+A check is `anchored` with at least one `required` part, `unanchored` when every part is `unobserved`, and `inconclusive` when it is not green on the whole patch or when nothing is `required` and something is `broken`. `unobserved_units` lists the code parts no check requires. A part there is not wrong: the fix of another finding in the same patch lands there too. Deciding which is which is the `vector-reviewer` agent's job.
+
+One limit: two parts that each close the bug alone are both `unobserved`, because one is removed at a time. A check on such a fix reads `unanchored` while being correct, and the reviewer has to say so.
+
+`test_warnings` are text patterns in the test files (a skipped test, an assertion on a constant, an error caught and dropped, a retry, a mock of a file the patch changes). They are places to read, not verdicts.

@@ -9,6 +9,7 @@ import { createCheckouts, defaultBase, refPatch, resolveCommit, sha256, verifyPi
 
 export const PLANS_DIR = '.sec-loop/plans'
 const RESULTS = 'results'
+export const ABLATIONS = 'ablation'
 const MAX_PLAN_ARTIFACT_BYTES = 64 * 1024 * 1024
 
 function* walk(dir, skip = () => false) {
@@ -23,10 +24,10 @@ function* walk(dir, skip = () => false) {
 // The helper files of a plan, read once before anything runs. Every check gets a fresh copy
 // of this snapshot, so a check cannot change a helper for the checks after it. The plan itself
 // is left out because it names the revisions.
-function snapshotPlanDir(planDir, planPath) {
+export function snapshotPlanDir(planDir, planPath) {
   const artifacts = []
   let total = 0
-  const skip = (full, entry) => entry.isSymbolicLink() || full === planPath || (entry.isDirectory() && entry.name === RESULTS)
+  const skip = (full, entry) => entry.isSymbolicLink() || full === planPath || (entry.isDirectory() && (entry.name === RESULTS || entry.name === ABLATIONS))
   for (const file of walk(planDir, skip)) {
     const bytes = readFileSync(file)
     total += bytes.length
@@ -36,8 +37,8 @@ function snapshotPlanDir(planDir, planPath) {
   return artifacts
 }
 
-function nextOutputDir(planDir) {
-  const parent = join(planDir, RESULTS)
+export function nextOutputDir(planDir, kind = RESULTS) {
+  const parent = join(planDir, kind)
   mkdirSync(parent, { recursive: true })
   const taken = readdirSync(parent).filter((name) => /^\d{3}$/.test(name)).map(Number)
   const dir = join(parent, String(Math.max(0, ...taken) + 1).padStart(3, '0'))
