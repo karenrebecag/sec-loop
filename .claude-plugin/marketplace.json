@@ -1,6 +1,6 @@
 {
   "name": "sec-loop",
-  "description": "sec-loop: close security findings with evidence.",
+  "description": "Close a security finding with evidence.",
   "owner": {
     "name": "Karen Rebeca Ortiz"
   },
@@ -8,7 +8,7 @@
     {
       "name": "sec-loop",
       "source": "./",
-      "description": "Close a security finding with evidence: a blind second verdict, a locked regression test, and proof that the test was red before the fix and is green after it."
+      "description": "A blind second verdict, a locked regression test, and proof that the test was red before the fix and is green after it."
     }
   ]
 }
