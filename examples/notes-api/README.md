@@ -2,7 +2,7 @@
 
 A ten-line module with one planted bug, so you can watch the loop run end to end without touching real code.
 
-`verify` compares against a git baseline, so the example needs to be its own repository:
+`validate` compares against a git baseline, so the example needs to be its own repository:
 
 ```bash
 cp -r examples/notes-api /tmp/notes-api && cd /tmp/notes-api
@@ -24,6 +24,6 @@ What to look for:
 2. A test appears that fails on "a user cannot read a note owned by someone else", and gets locked.
 3. The fix lands in `getNote`.
 4. The variant hunter points at `deleteNote`, which has the same missing check.
-5. `verify` prints `{"status":"closed",...}`.
+5. `validate` prints `{"status":"complete","findings":[],"gaps":[],...}` and writes a report under `.sec-loop/plans/`.
 
-To see the gate hold, undo the fix and run `verify` again, or edit the locked test: both come back `unverified`.
+To see the gate hold, undo the fix, run `plan --refresh` and `validate` again: the exploit check is now a finding. Or edit the locked test: the plan refuses to run because a pinned file changed.

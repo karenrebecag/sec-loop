@@ -8,7 +8,7 @@ sec-loop is built on ideas from open source projects and published research. Eac
 |---|---|---|
 | [abliterator-plugin](https://github.com/yutatsukahara36/abliterator-plugin) by Yuta Tsukahara | Withholding the first reviewer's verdict from the second model, asking "what would change the verdict", and showing both opinions side by side | `skills/judge` |
 | [trailofbits/skills](https://github.com/trailofbits/skills): `fp-check` | Restating the claim before any analysis, and tracing the whole validation chain before calling something a bug | `skills/loop` step 1, `references/false-positive-checks.md` |
-| [trailofbits/skills](https://github.com/trailofbits/skills): `post-patch-validation` | Judging a patch by running the same check on a pinned baseline and on the patched tree | `scripts/lib/verify.mjs` |
+| [trailofbits/skills](https://github.com/trailofbits/skills): `post-patch-validation` | Its whole evidence model, written again in Node: pinned inputs, seven kinds of check, the reached marker, revision-blind exploit checks, isolated scratch and helper copies per run, archived helpers, and findings kept apart from gaps | `scripts/lib/plan.mjs`, `execute.mjs`, `assess.mjs`, `validate.mjs`, `revisions.mjs` |
 | [trailofbits/skills](https://github.com/trailofbits/skills): `variant-analysis` | Matching the known instance exactly first, then widening one step at a time | `agents/variant-hunter.md` |
 | [anthropics/claude-code-security-review](https://github.com/anthropics/claude-code-security-review) | The list of finding types that are usually noise, and the precedents for judging them | `references/false-positive-checks.md` |
 | [SameerKhan/model-crosscheck](https://github.com/SameerKhan/model-crosscheck) | Scanning everything that leaves the machine, failing closed, and printing the position of a hit but never its text | `scripts/lib/scan.mjs`, `skills/judge` step 2 |
@@ -38,4 +38,4 @@ sec-loop starts from a finding you already have. These projects find them:
 
 ## Origin
 
-The loop itself (verdict, failing test, fix, same check again) comes from the `/pentest` workflow in [spec-driven-standards](https://github.com/karenrebecag/spec-driven-standards), and the baseline verifier is a rewrite of its `release-verify`.
+The loop itself (verdict, failing test, fix, same check again) comes from the `/pentest` workflow in [spec-driven-standards](https://github.com/karenrebecag/spec-driven-standards), and checking a fix against the commit before it started with its `release-verify`.

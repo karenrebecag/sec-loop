@@ -2,7 +2,7 @@
 
 A Claude Code plugin that closes a security finding with evidence instead of a claim.
 
-You bring one finding in your own code. sec-loop gets a second opinion that cannot be swayed by the first, turns the finding into a test that fails, fixes the code, and then proves the test was red before the fix and is green after it. A finding is `Closed` only when a script says so, not when the model says so.
+You bring one finding in your own code. sec-loop gets a second opinion that cannot be swayed by the first, turns the finding into a test that fails, fixes the code, and then proves the test was red before the fix and is green after it. A finding is `Closed` only when a script that ran the checks says the evidence is complete, not when the model says so.
 
 ```text
 /sec-loop:loop getNote in src/notes.mjs returns any user's note by id
@@ -18,8 +18,8 @@ You bring one finding in your own code. sec-loop gets a second opinion that cann
 | 3. Red test | A regression test fails on the oracle, then its hash is locked | `regression-test` agent, `sec-loop.mjs lock` |
 | 4. Fix | The root cause is fixed in production code only | Claude |
 | 5. Variants | A separate agent looks for the same bug elsewhere and tries to get around the fix | `variant-hunter` agent |
-| 6. Verify | The locked test must fail on the baseline commit and pass on the patched tree | `sec-loop.mjs verify` |
-| 7. Record | Verdicts, test path, and the verify result go into `.sec-loop/findings/` | Claude |
+| 6. Validate | Seven kinds of check run on the baseline and on the patch, in isolated checkouts | `sec-loop.mjs validate` |
+| 7. Record | Verdicts, test path, and the validation result go into `.sec-loop/findings/` | Claude |
 
 ## Install
 
@@ -49,15 +49,30 @@ With an Abliterator key configured, the judge is the plugin's own `judge_finding
 node scripts/sec-loop.mjs scope                 # is there a valid authorization?
 node scripts/sec-loop.mjs scan packet.md        # any secret in what is about to be sent?
 node scripts/sec-loop.mjs lock test/idor.test.mjs
-node scripts/sec-loop.mjs verify test/idor.test.mjs
+node scripts/sec-loop.mjs plan F-001 --summary "getNote returns any user's note"
+node scripts/sec-loop.mjs validate .sec-loop/plans/F-001/plan.json
 ```
 
-`verify` prints one JSON line. `closed` means all of these held: the test is still the one that was locked, it passes now, and on a clean checkout of the baseline it loads and fails. Anything else is `unverified` with the reason. For runners other than `node:test`:
+`plan` pins the baseline commit, the patch, and the locked tests. `validate` then runs every check of the plan in clean checkouts of both revisions and writes a report with the raw output of each run. A plan has seven kinds of check:
 
-```bash
-node scripts/sec-loop.mjs verify tests/test_idor.py \
-  --expect "cannot read a note owned by someone else" -- pytest {test}
-```
+| Kind | Proves |
+|---|---|
+| `control` | The harness itself works on both revisions |
+| `exploit` | The reported bug fails on the baseline and passes on the patch |
+| `variant` | The same holds for the same root cause through another path |
+| `behavior` | A legitimate input produces byte-identical output before and after |
+| `regression` | Existing tests next to the change still pass |
+| `security` | A neighbouring safety property was not weakened |
+| `suite` | The project's own tests pass on the patch |
+
+The result separates **findings**, which are failures the runs support, from **gaps**, which are evidence that is missing. A check that exits nonzero is not enough to count as reproducing a bug: `exploit` and `variant` checks must print a marker just before their assertion, so a test that died on an import is recorded as a gap and not as a red test. Those checks also cannot find out which revision they are running on.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Complete, no findings. Your review is still required |
+| 1 | Complete, with findings: the patch needs repair |
+| 10 | Incomplete: some evidence is missing |
+| 64 | The plan is invalid, or the patch changed after it was pinned |
 
 **A hook** asks you before Claude edits the scope file, the lock file, or a locked test. In permission modes where nobody is there to answer, it denies the edit instead.
 
@@ -69,10 +84,11 @@ The scan is a port of [gitleaks](https://github.com/gitleaks/gitleaks) 8.30.1 th
 
 ## Limits
 
-- **`closed` means one test changed from red to green.** It does not mean the class of bug is gone. The variant hunter narrows that gap and lists what it did not search.
-- **The hook does not see edits made through the shell.** A changed test is still caught by its hash at `verify`. A changed scope shows in `git diff`.
-- **The baseline borrows your installed `node_modules`.** If the fix also changes dependencies, pass a runner that installs them, or expect `unverified`.
-- **Local code and tests only.** A finding that needs a deployed service to show cannot be closed here, and comes back `unverified` instead of a false "fixed".
+- **A complete validation proves what its checks assert, and nothing more.** A check that asserts the wrong thing still goes from red to green. The report keeps the plan, the helpers, and the raw output so you can judge the assertions yourself.
+- **The hook does not see edits made through the shell.** A changed test is still caught by its hash at `validate`. A changed scope shows in `git diff`.
+- **Both checkouts borrow your installed `node_modules`.** If the fix also changes dependencies, the baseline runs against the new ones.
+- **Isolation is not a sandbox.** Checks run with your privileges. Repositories with submodules are refused.
+- **Local code and tests only.** A finding that needs a deployed service to show cannot be closed here, and comes back incomplete instead of a false "fixed".
 - **A blind judge still reads your wording.** Keep the claim neutral. The skill tells Claude to, and the eval suite checks it.
 
 ## Develop

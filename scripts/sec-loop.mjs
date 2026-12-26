@@ -1,10 +1,13 @@
 #!/usr/bin/env node
+import { resolve } from 'node:path'
 import { judgePacket } from './lib/judge.mjs'
 import { lockTest } from './lib/lock.mjs'
 import { resolveInside } from './lib/paths.mjs'
 import { scanFiles } from './lib/scan.mjs'
 import { evaluateScope, readScope } from './lib/scope.mjs'
-import { verifyFix } from './lib/verify.mjs'
+import { EXIT } from './lib/assess.mjs'
+import { PlanError } from './lib/plan.mjs'
+import { runPlan, scaffoldPlan } from './lib/validate.mjs'
 
 const USAGE = `Usage: sec-loop.mjs <command>
 
@@ -12,13 +15,17 @@ const USAGE = `Usage: sec-loop.mjs <command>
   scan <file>...              look for secrets before a file leaves the machine
                               (exit 0 clean, 1 hit, 2 error; prints file:line:rule only)
   lock <test>                 record the test's hash after its first red run
-  verify <test> [options] [-- <command>...]
-                              prove the test is red on the baseline and green now
-                              (prints one JSON line; exit 0 closed, 1 unverified)
-      --base <ref>            baseline commit (default: merge-base with the default branch)
-      --expect <regex>        message the baseline failure must contain
-      -- <command>...         test runner, {test} is replaced by the test path
-                              (default: node:test, loaded by import)
+  plan <finding id> [options]  write .sec-loop/plans/<id>/plan.json with the baseline, the
+                              patch and the locked tests pinned, ready for checks
+      --summary <text>        one line describing the finding (required the first time)
+      --base <ref>            baseline (default: merge-base with the default branch)
+      --patched <ref>         patched commit (default: the uncommitted work in the tree)
+      --refresh               pin an existing plan to the current patch, keeping its checks
+  validate <plan.json> [--allow-env NAME]...
+                              run every check of the plan on isolated checkouts of both
+                              revisions and write the evidence next to the plan
+                              (exit 0 complete, no findings; 1 findings; 10 incomplete;
+                              64 invalid plan or changed inputs)
   judge <packet> [--pro]      send an evidence packet to the judge model, after the scope,
                               secret and opinion checks (prints one JSON object;
                               exit 0 judged, 1 otherwise; key from SEC_LOOP_ABLITERATOR_KEY)
@@ -56,37 +63,47 @@ function commandLock(root, testPath) {
   process.stdout.write(`LOCKED ${resolved.rel} sha256=${entry.sha256.slice(0, 12)}\n`)
 }
 
-function parseVerify(args) {
-  const split = args.indexOf('--')
-  const own = split === -1 ? args : args.slice(0, split)
-  const command = split === -1 ? undefined : args.slice(split + 1)
-  const options = { command: command && command.length > 0 ? command : undefined }
-  let testPath
-  for (let i = 0; i < own.length; i += 1) {
-    if (own[i] === '--base' || own[i] === '--expect') {
-      const value = own[i + 1]
-      if (value === undefined) fail(`${own[i]} needs a value`)
-      if (own[i] === '--base') options.base = value
-      else {
-        try {
-          options.expect = new RegExp(value)
-        } catch {
-          fail(`--expect is not a valid regular expression: ${value}`)
-        }
-      }
+function parseOptions(args, valued, flags = []) {
+  const options = { _: [] }
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]
+    if (valued.includes(arg)) {
+      if (args[i + 1] === undefined) fail(`${arg} needs a value`)
+      const key = arg.slice(2)
+      options[key] = key === 'allow-env' ? [...(options[key] || []), args[i + 1]] : args[i + 1]
       i += 1
-    } else if (testPath === undefined) testPath = own[i]
-    else fail(`unexpected argument: ${own[i]}`)
+    } else if (flags.includes(arg)) options[arg.slice(2)] = true
+    else if (arg.startsWith('--')) fail(`unknown option: ${arg}`)
+    else options._.push(arg)
   }
-  if (testPath === undefined) fail('verify needs a test path')
-  return { testPath, options }
+  return options
 }
 
-function commandVerify(root, args) {
-  const { testPath, options } = parseVerify(args)
-  const result = verifyFix(root, testPath, options)
-  process.stdout.write(JSON.stringify(result) + '\n')
-  process.exit(result.status === 'closed' ? 0 : 1)
+function commandPlan(root, args) {
+  const options = parseOptions(args, ['--summary', '--base', '--patched'], ['--refresh'])
+  const caseId = options._[0]
+  if (!caseId) fail('plan needs a finding id')
+  if (!options.summary && !options.refresh) fail('plan needs --summary')
+  try {
+    const { planPath, plan } = scaffoldPlan({ root, caseId, summary: options.summary, base: options.base, patched: options.patched, refresh: options.refresh })
+    process.stdout.write(`PLAN ${planPath}\nbase ${plan.expected_base_commit}\npatch sha256=${plan.expected_patch_sha256.slice(0, 12)} files=${plan.changed_files.length} overlay=${plan.overlay.length} checks=${plan.checks.length}\n`)
+  } catch (error) {
+    if (error instanceof PlanError) fail(error.message, EXIT.invalid)
+    throw error
+  }
+}
+
+async function commandValidate(root, args) {
+  const options = parseOptions(args, ['--allow-env'])
+  if (!options._[0]) fail('validate needs the path of a plan.json')
+  try {
+    const { exitCode, output, result } = await runPlan({ root, planPath: resolve(root, options._[0]), allowEnv: options['allow-env'] || [] })
+    process.stdout.write(`${JSON.stringify({ ...result.assessment, evidence_level: result.evidence_level, output })}\n`)
+    process.exit(exitCode)
+  } catch (error) {
+    if (error instanceof PlanError) fail(error.message, EXIT.invalid)
+    throw error
+  }
 }
 
 const [command, ...rest] = process.argv.slice(2)
@@ -95,7 +112,8 @@ const root = process.cwd()
 if (command === 'scope') commandScope(root)
 else if (command === 'scan') commandScan(rest)
 else if (command === 'lock') commandLock(root, rest[0])
-else if (command === 'verify') commandVerify(root, rest)
+else if (command === 'plan') commandPlan(root, rest)
+else if (command === 'validate') await commandValidate(root, rest)
 else if (command === 'judge') {
   const packetPath = rest.find((arg) => arg !== '--pro')
   if (!packetPath) fail('judge needs a packet path')

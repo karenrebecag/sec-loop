@@ -14,13 +14,15 @@ One test file, in the project's existing test framework and layout. Find how the
 - **The control.** In the same file, assert that the legitimate case still works: the owner reads their own note. A fix that blocks everyone would otherwise pass.
 - **Local only.** Call the code directly or through the project's in-process test server, with dummy users and fixtures. No network, no deployed service, no real data.
 - **A message that names the rule.** The test name states the invariant, so its failure output says what broke.
+- **The reached marker.** Do all the setup and call the vulnerable code first, keeping the results in variables. Then print the value of the environment variable `SEC_LOOP_REACHED_MARKER` on a line of its own on stdout, and only then assert. Nothing but assertions may come after the marker. The validator rejects a red run that never printed it, because a test that dies on an import is red too.
 
 ## Prove it is red for the right reason
 
 Run the test. It must fail, and it must fail on the oracle assertion:
 
 - It passes: the test does not reproduce the finding. Say so. Do not adjust the test until it fails for some other reason.
-- It errors before the assertion (import error, missing fixture, crash): that is not red. Fix the test's setup.
+- It errors before the assertion (import error, missing fixture, crash): that is not red. Fix the test's setup. If the function under test does not exist yet on the vulnerable code, test through the entry point that does exist there: a test that can only run after the fix cannot show the bug.
+- **The same on both revisions.** The test must not check which revision or branch it is running on.
 - The control assertion fails: the test is wrong, or the code is more broken than claimed. Report which.
 
 ## Rules
@@ -31,4 +33,4 @@ Run the test. It must fail, and it must fail on the oracle assertion:
 
 ## Report
 
-The test path, the command you ran, the failing output pasted, and the exact assertion message. If you could not get an honest red, say that instead: an honest "could not reproduce" is worth more than a test bent until it fails.
+The test path, the command you ran, the failing output pasted with the marker line visible above the failure, and the exact assertion message. If you could not get an honest red, say that instead: an honest "could not reproduce" is worth more than a test bent until it fails.

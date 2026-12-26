@@ -40,7 +40,7 @@ Run the `sec-loop:judge` skill on the finding. Present its verdict and your own 
 
 ## 3. Regression test, red first
 
-Delegate to the `sec-loop:regression-test` agent with the finding file. It writes one test that asserts the oracle and the control case, runs it, and shows it failing on the assertion.
+Delegate to the `sec-loop:regression-test` agent with the finding file. It writes one test that asserts the oracle and the control case, prints the reached marker just before the oracle assertion, runs it, and shows it failing on that assertion.
 
 Then lock it:
 
@@ -56,24 +56,42 @@ Fix the root cause in the shared function every caller goes through, not at one 
 
 ## 5. Variants
 
-Delegate to the `sec-loop:variant-hunter` agent with the finding file and the diff. For each variant it confirms: extend the fix, and add a test case in a new test file (the locked one stays as it is). List what it could not check under "Not verified" in the finding file.
+Delegate to the `sec-loop:variant-hunter` agent with the finding file and the diff. For each variant it confirms: extend the fix, and have the `sec-loop:regression-test` agent write a test for it in a new file (the locked one stays as it is), then lock that file too. List what it could not check under "Not verified" in the finding file.
 
-## 6. Verify
+## 6. Validate
 
-```
-SL verify <test path>
-```
-
-For a test runner other than `node:test`, pass the runner and the failure message that proves the baseline is red for the right reason:
+Pin the baseline, the patch, and the locked tests:
 
 ```
-SL verify <test path> --expect "<assertion message>" -- <runner> {test}
+SL plan <id> --summary "<the claim, one line>"
 ```
 
-- `closed`: the locked test fails on the baseline and passes now.
-- `unverified`: read the `reason`, fix that, and run it again. At most three rounds per finding. After that, stop and report it open.
+Then fill in `checks` in `.sec-loop/plans/<id>/plan.json`. Read `${CLAUDE_SKILL_DIR}/references/validation-plan.md` first: it has the fields and one example of each kind. A plan needs all seven kinds:
 
-Then run the project's own test suite for the area you changed. A fix that breaks the control case or its neighbours is not a fix.
+| Kind | What it runs | Must hold |
+|---|---|---|
+| `control` | Something that cannot fail because of the patch | Passes on both revisions, or nothing else can be interpreted |
+| `exploit` | The locked regression test | Reaches the marker and fails on the baseline, passes on the patch |
+| `variant` | The same invariant through a different path | Same as `exploit` |
+| `behavior` | A legitimate input whose output must not change | Passes on both, with byte-identical output |
+| `regression` | An existing test next to the changed code | Passes on both |
+| `security` | A neighbouring safety property the fix could break | Passes on both |
+| `suite` | The project's tests for the area | Passes on the patch |
+
+If no honest check exists for a kind, leave it out. The result will list it as a gap, which is the truth. Do not add a check that cannot fail.
+
+```
+SL validate .sec-loop/plans/<id>/plan.json
+```
+
+It prints one JSON line and writes `report.md`, `result.json`, and the raw output of every run under `results/` next to the plan.
+
+- Exit 0, `complete` with no findings: every check produced usable evidence and held.
+- Exit 1, findings: the patch needs repair. Fix the code, run `SL plan <id> --refresh`, and validate again.
+- Exit 10, `incomplete`: read each gap. `marker_missing` on the baseline means the test never reached its assertion there, so it proves nothing about the bug: fix the test with the user's approval, never the plan.
+- Exit 64: the plan is invalid or the patch changed since it was pinned. Refresh the plan.
+
+At most three rounds per finding. After that, stop and report it open.
 
 ## 7. Record
 
@@ -81,13 +99,14 @@ Append to `.sec-loop/findings/<id>.md`:
 
 - `Verdicts:` the judge's and yours, one line each.
 - `Regression: <test path>`
-- `Verify:` the JSON line `SL verify` printed, verbatim.
+- `Validation:` the JSON line `SL validate` printed, verbatim, and the path of `report.md`.
 - `Variants:` confirmed and fixed, and "Not verified".
-- `Status: Closed` only with a `closed` verify and a green suite. Otherwise `Status: Open` with the reason.
+- `Status: Closed` only when validation is `complete` with no findings. With findings or gaps it is `Status: Open`, listing each one.
 
-Report to the user: the status, the evidence lines, what was not verified, and any cost the judge reported. Do not commit or push unless asked.
+Report to the user: the status, every finding and gap, what was not verified, and any cost the judge reported. Say that a complete validation still needs their review: it proves what the checks assert and nothing more. Do not commit or push unless asked.
 
 ## Reference
 
 - `${CLAUDE_SKILL_DIR}/references/scope.template.json`: the scope file the owner fills in.
+- `${CLAUDE_SKILL_DIR}/references/validation-plan.md`: the plan format and an example of each kind of check.
 - `${CLAUDE_SKILL_DIR}/references/false-positive-checks.md`: read before step 1 when the finding came from a scanner or another model.

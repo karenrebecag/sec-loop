@@ -8,7 +8,7 @@
 //    modes that answer prompts on their own it denies instead: several open reports
 //    (anthropics/claude-code #89561, #83766, #77212) show a hook's "ask" being approved there
 //    with nobody looking.
-//  - A file changed through the shell is not seen here. `verify` still catches a changed test
+//  - A file changed through the shell is not seen here. `validate` still catches a changed test
 //    by its hash, and a changed scope shows up in `git diff`.
 //  - If the hook input cannot be parsed, no decision is returned and the edit proceeds.
 
