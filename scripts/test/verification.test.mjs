@@ -1,0 +1,129 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { checkVerification } from '../lib/verification.mjs'
+
+const SOURCE = `export function getNote(store, userId, noteId) {
+  return store.get(noteId) ?? null
+}
+export function handler(req) {
+  return getNote(store, req.session.userId, req.params.id)
+}
+`
+const at = (line, quote) => ({ file: 'notes.mjs', line, quote })
+const gate = (pass, extra = {}) => ({ pass, evidence: 'see the data flow phase', ...extra })
+
+function record(overrides = {}) {
+  return {
+    finding_id: 'F-001',
+    route: 'standard',
+    claim: {
+      statement: 'getNote returns a note without comparing its owner to the caller',
+      root_cause: 'no owner check before the read',
+      trigger: 'GET /notes/:id with another user\'s id',
+      impact: 'any signed-in user reads any note',
+      threat_model: 'authenticated user, no special privilege',
+      bug_class: 'logic',
+    },
+    phases: {
+      data_flow: {
+        source: { trust: 'untrusted', at: at(5, 'req.params.id') },
+        sink: { at: at(2, 'return store.get(noteId) ?? null') },
+        validation_points: [],
+        environment: [],
+        api_contracts: 'Map.get returns the stored value for any key',
+        cross_references: 'no other caller adds a check',
+        conclusion: 'the id reaches the read unchecked',
+      },
+      exploitability: {
+        attacker_control: { level: 'full', evidence: 'the id is a path parameter' },
+        bounds: { applicable: false, reason: 'not a bounds issue' },
+        race: { applicable: false, reason: 'single synchronous read' },
+        adversarial: 'no other path validates ownership',
+        conclusion: 'exploitable by any signed-in user',
+      },
+      impact: { real_impact: 'information disclosure of other users\' notes', control: 'primary' },
+      poc: {
+        pseudocode: 'as bob: GET /notes/n1 where n1 belongs to alice -> 200 with the note',
+        executable: { skipped: 'covered by the unit test' },
+        unit_test: { path: 'test/idor.test.mjs' },
+        negative: 'as alice the same request is the legitimate case',
+        verification: 'the unit test fails on the current code',
+      },
+      devils_advocate: Array.from({ length: 7 }, (_, index) => ({ question: index + 1, answer: 'checked against the code' })),
+    },
+    gates: {
+      process: gate(true), reachability: gate(true), real_impact: gate(true),
+      poc_validation: gate(true), math_bounds: gate('n/a'), environment: gate(true),
+    },
+    verdict: 'TRUE_POSITIVE',
+    ...overrides,
+  }
+}
+
+function withRepo(run) {
+  const root = mkdtempSync(join(tmpdir(), 'sec-loop-verification-'))
+  writeFileSync(join(root, 'notes.mjs'), SOURCE)
+  try {
+    return run(root)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+test('verification: a complete record whose citations match the code is accepted', () => {
+  withRepo((root) => assert.deepEqual(checkVerification(root, record()), []))
+})
+
+test('verification: a citation whose quote is not on that line is rejected', () => {
+  withRepo((root) => {
+    const wrong = record()
+    wrong.phases.data_flow.sink.at = at(2, 'if (note.ownerId !== userId) return null')
+    assert.match(checkVerification(root, wrong).join('\n'), /notes\.mjs:2 does not contain the quoted text/)
+  })
+})
+
+test('verification: a verdict that does not follow from the gates is rejected', () => {
+  withRepo((root) => {
+    const gates = { ...record().gates, real_impact: gate(false, { at: at(2, 'store.get(noteId)') }) }
+    assert.match(checkVerification(root, record({ gates })).join('\n'), /verdict is TRUE_POSITIVE but the gates give FALSE_POSITIVE/)
+  })
+})
+
+test('verification: a finding cannot be dismissed by a gate that points at no code', () => {
+  withRepo((root) => {
+    const gates = { ...record().gates, environment: gate(false) }
+    const problems = checkVerification(root, record({ gates, verdict: 'FALSE_POSITIVE' }))
+    assert.deepEqual(problems, ['gates.environment.at: needs a citation with file, line and quote'])
+  })
+})
+
+test('verification: gates that contradict the recorded phases are rejected', () => {
+  withRepo((root) => {
+    const contradictory = record()
+    contradictory.phases.exploitability.attacker_control = { level: 'none', evidence: 'the id comes from the session' }
+    contradictory.phases.data_flow.environment = [{ protection: 'row level security', effect: 'prevents' }]
+    const problems = checkVerification(root, contradictory).join('\n')
+    assert.match(problems, /reachability passes but attacker_control.level is none/)
+    assert.match(problems, /environment passes but a protection is recorded as preventing/)
+  })
+})
+
+test('verification: a deep route with unanswered devil\'s-advocate questions is incomplete', () => {
+  withRepo((root) => {
+    assert.deepEqual(checkVerification(root, record({ route: 'deep' })), ['phases.devils_advocate: questions 8, 9, 10, 11, 12, 13 are not answered'])
+  })
+})
+
+test('verification: a part that does not apply must say why instead of being left out', () => {
+  withRepo((root) => {
+    const silent = record()
+    silent.phases.exploitability.race = { applicable: false }
+    delete silent.phases.poc.executable
+    const problems = checkVerification(root, silent).join('\n')
+    assert.match(problems, /race: needs the reason it does not apply/)
+    assert.match(problems, /poc.executable: needs path, or skipped with the reason/)
+  })
+})

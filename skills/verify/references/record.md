@@ -1,0 +1,79 @@
+# Verification record
+
+One JSON file per finding, at `.sec-loop/verifications/<id>.json`. `sec-loop.mjs check` reads it.
+
+A **citation** is `{ "file": "src/notes.mjs", "line": 12, "quote": "return store.get(noteId)" }`. The path is relative to the repository, and the quote must appear on that line as written (spacing aside; part of a long line is enough). Copy the quote from the file. If you are not sure what the line says, read it.
+
+```json
+{
+  "finding_id": "F-001",
+  "route": "standard",
+  "claim": {
+    "statement": "getNote returns a note without comparing its owner to the caller",
+    "root_cause": "no owner check before the read",
+    "trigger": "GET /notes/:id with another user's id",
+    "impact": "any signed-in user reads any note",
+    "threat_model": "authenticated user with no special privilege",
+    "bug_class": "logic"
+  },
+  "phases": {
+    "data_flow": {
+      "source": { "trust": "untrusted", "at": { "file": "src/routes.mjs", "line": 8, "quote": "req.params.id" } },
+      "validation_points": [
+        { "condition": "session exists", "result": "holds", "at": { "file": "src/routes.mjs", "line": 6, "quote": "if (!req.session) return 401" } }
+      ],
+      "sink": { "at": { "file": "src/notes.mjs", "line": 2, "quote": "return store.get(noteId) ?? null" } },
+      "api_contracts": "Map.get returns the value for any key",
+      "environment": [{ "protection": "none found", "effect": "none" }],
+      "cross_references": "listNotes filters by owner; getNote does not",
+      "conclusion": "the id reaches the read with no ownership check"
+    },
+    "exploitability": {
+      "attacker_control": { "level": "full", "evidence": "the id is a path parameter" },
+      "bounds": { "applicable": false, "reason": "not a bounds issue" },
+      "race": { "applicable": false, "reason": "one synchronous read" },
+      "adversarial": "no other route adds the check",
+      "conclusion": "any signed-in user can trigger it"
+    },
+    "impact": { "real_impact": "disclosure of other users' notes", "control": "primary" },
+    "poc": {
+      "pseudocode": "as bob: GET /notes/n1 (owned by alice) -> 200 with the note",
+      "executable": { "skipped": "covered by the unit test" },
+      "unit_test": { "path": "test/idor.test.mjs" },
+      "negative": "the same request as alice is the legitimate case",
+      "verification": "the test fails on the current code at the ownership assertion"
+    },
+    "devils_advocate": [{ "question": 1, "answer": "..." }]
+  },
+  "gates": {
+    "process": { "pass": true, "evidence": "all phases above" },
+    "reachability": { "pass": true, "evidence": "path parameter to Map.get" },
+    "real_impact": { "pass": true, "evidence": "another user's data is returned" },
+    "poc_validation": { "pass": true, "evidence": "the unit test" },
+    "math_bounds": { "pass": "n/a", "evidence": "not a bounds issue" },
+    "environment": { "pass": true, "evidence": "nothing blocks it" }
+  },
+  "verdict": "TRUE_POSITIVE"
+}
+```
+
+## Values
+
+- `route`: `standard` (7 devil's-advocate answers) or `deep` (13).
+- `claim.bug_class`: `memory_corruption`, `logic`, `race_condition`, `integer`, `crypto`, `injection`, `information_disclosure`, `denial_of_service`, `deserialization`, `other`.
+- `source.trust`: `trusted` or `untrusted`.
+- `validation_points[].result`: `holds`, `fails`, or `bypassed`. Use `[]` when the path has none.
+- `environment[].effect`: `prevents` (blocks exploitation completely), `raises_bar` (makes it harder), or `none`.
+- `attacker_control.level`: `full`, `partial`, `none`.
+- `bounds`, `race`: `{ "applicable": true, "proof": "..." }` or `"analysis"` for race; or `{ "applicable": false, "reason": "..." }`.
+- `impact.control`: `primary` or `defense_in_depth`.
+- `poc.executable`, `poc.unit_test`: `{ "path": "..." }` or `{ "skipped": "why" }`.
+- `gates.<name>.pass`: `true` or `false`. `math_bounds` may be `"n/a"`.
+
+## What the check enforces
+
+- Every phase and every gate is present, and nothing that does not apply is silently left out.
+- Every citation matches its file.
+- A gate that fails (other than `process`) carries `at`, a citation of the line that makes it fail.
+- The gates agree with the phases: `reachability` cannot pass with `attacker_control.level` `none` or a `trusted` source, and `environment` cannot pass with a protection marked `prevents`.
+- The verdict is `TRUE_POSITIVE` exactly when every gate passes.

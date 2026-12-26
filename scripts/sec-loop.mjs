@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { judgePacket } from './lib/judge.mjs'
 import { lockTest } from './lib/lock.mjs'
@@ -8,6 +9,7 @@ import { evaluateScope, readScope } from './lib/scope.mjs'
 import { EXIT } from './lib/assess.mjs'
 import { PlanError } from './lib/plan.mjs'
 import { runPlan, scaffoldPlan } from './lib/validate.mjs'
+import { checkVerification } from './lib/verification.mjs'
 
 const USAGE = `Usage: sec-loop.mjs <command>
 
@@ -15,6 +17,9 @@ const USAGE = `Usage: sec-loop.mjs <command>
   scan <file>...              look for secrets before a file leaves the machine
                               (exit 0 clean, 1 hit, 2 error; prints file:line:rule only)
   lock <test>                 record the test's hash after its first red run
+  check <record.json>         check a verification record: every phase present, every cited
+                              line quoted as it is in the file, and a verdict that follows
+                              from the gates (exit 0 ok, 1 problems listed)
   plan <finding id> [options]  write .sec-loop/plans/<id>/plan.json with the baseline, the
                               patch and the locked tests pinned, ready for checks
       --summary <text>        one line describing the finding (required the first time)
@@ -79,6 +84,20 @@ function parseOptions(args, valued, flags = []) {
   return options
 }
 
+function commandCheck(root, file) {
+  if (!file) fail('check needs the path of a verification record')
+  let record
+  try {
+    record = JSON.parse(readFileSync(resolve(root, file), 'utf8'))
+  } catch (error) {
+    fail(`cannot read the record: ${error.message}`)
+  }
+  const problems = checkVerification(root, record)
+  problems.forEach((problem) => process.stdout.write(`- ${problem}\n`))
+  process.stdout.write(problems.length > 0 ? `VERIFICATION: INCOMPLETE (${problems.length})\n` : `VERIFICATION: OK ${record.verdict}\n`)
+  process.exit(problems.length > 0 ? 1 : 0)
+}
+
 function commandPlan(root, args) {
   const options = parseOptions(args, ['--summary', '--base', '--patched'], ['--refresh'])
   const caseId = options._[0]
@@ -112,6 +131,7 @@ const root = process.cwd()
 if (command === 'scope') commandScope(root)
 else if (command === 'scan') commandScan(rest)
 else if (command === 'lock') commandLock(root, rest[0])
+else if (command === 'check') commandCheck(root, rest[0])
 else if (command === 'plan') commandPlan(root, rest)
 else if (command === 'validate') await commandValidate(root, rest)
 else if (command === 'judge') {
