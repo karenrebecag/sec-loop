@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { judgePacket } from './lib/judge.mjs'
 import { lockTest } from './lib/lock.mjs'
 import { resolveInside } from './lib/paths.mjs'
 import { scanFiles } from './lib/scan.mjs'
@@ -18,6 +19,9 @@ const USAGE = `Usage: sec-loop.mjs <command>
       --expect <regex>        message the baseline failure must contain
       -- <command>...         test runner, {test} is replaced by the test path
                               (default: node:test, loaded by import)
+  judge <packet> [--pro]      send an evidence packet to the judge model, after the scope,
+                              secret and opinion checks (prints one JSON object;
+                              exit 0 judged, 1 otherwise; key from SEC_LOOP_ABLITERATOR_KEY)
 
 Run from the repository root.`
 
@@ -92,6 +96,18 @@ if (command === 'scope') commandScope(root)
 else if (command === 'scan') commandScan(rest)
 else if (command === 'lock') commandLock(root, rest[0])
 else if (command === 'verify') commandVerify(root, rest)
+else if (command === 'judge') {
+  const packetPath = rest.find((arg) => arg !== '--pro')
+  if (!packetPath) fail('judge needs a packet path')
+  const result = await judgePacket({
+    root,
+    packetPath,
+    tier: rest.includes('--pro') ? 'pro' : 'flash',
+    apiKey: process.env.SEC_LOOP_ABLITERATOR_KEY,
+  })
+  process.stdout.write(JSON.stringify(result, null, 2) + '\n')
+  process.exit(result.status === 'judged' ? 0 : 1)
+}
 else {
   process.stdout.write(USAGE + '\n')
   process.exit(command === undefined || command === '--help' || command === '-h' ? 0 : 2)

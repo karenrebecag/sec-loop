@@ -4,7 +4,10 @@
 // and any locked test stop at a prompt the owner answers.
 //
 // Known limits, stated so nobody mistakes this for a sandbox:
-//  - It asks, it does not block: the owner can approve a legitimate change.
+//  - Where a person can answer, it asks, so the owner can approve a legitimate change. In
+//    modes that answer prompts on their own it denies instead: several open reports
+//    (anthropics/claude-code #89561, #83766, #77212) show a hook's "ask" being approved there
+//    with nobody looking.
 //  - A file changed through the shell is not seen here. `verify` still catches a changed test
 //    by its hash, and a changed scope shows up in `git diff`.
 //  - If the hook input cannot be parsed, no decision is returned and the edit proceeds.
@@ -31,6 +34,12 @@ export function decide(root, filePath) {
   return null
 }
 
+const UNATTENDED_MODES = new Set(['auto', 'bypassPermissions', 'dontAsk'])
+
+export function decisionFor(permissionMode) {
+  return UNATTENDED_MODES.has(permissionMode) ? 'deny' : 'ask'
+}
+
 function main() {
   let input
   try {
@@ -40,12 +49,13 @@ function main() {
   }
   const reason = decide(input.cwd || process.cwd(), input.tool_input && input.tool_input.file_path)
   if (!reason) process.exit(0)
+  const decision = decisionFor(input.permission_mode)
   process.stdout.write(
     JSON.stringify({
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
-        permissionDecision: 'ask',
-        permissionDecisionReason: reason,
+        permissionDecision: decision,
+        permissionDecisionReason: decision === 'deny' ? `${reason} Ask the owner to make this change.` : reason,
       },
     }),
   )

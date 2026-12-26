@@ -7,5 +7,15 @@
     "name": "Karen Rebeca Ortiz"
   },
   "license": "MIT",
-  "keywords": ["security", "verification", "regression-test", "second-opinion"]
+  "keywords": [
+    "security",
+    "verification",
+    "regression-test",
+    "second-opinion"
+  ],
+  "network": {
+    "hosts": [
+      "abliterator.ai"
+    ]
+  }
 }
