@@ -7,7 +7,7 @@ import { decisionFor } from '../guard.mjs'
 import { AbliteratorError, chat } from '../lib/abliterator.mjs'
 import { judgePacket } from '../lib/judge.mjs'
 import { opinionLines } from '../lib/packet.mjs'
-import { gitleaksScan, scanText } from '../lib/scan.mjs'
+import { rulesetScan, scanForSecrets, scanText } from '../lib/scan.mjs'
 
 const NOW = Date.parse('2027-01-10T00:00:00Z')
 const PACKET = '.sec-loop/packets/F-001.md'
@@ -77,7 +77,7 @@ function setup(t, { packet = CLEAN_PACKET, scope = true, responses = [completion
   const deps = {
     now: () => NOW,
     sleep: async () => {},
-    scan: (text) => ({ hits: scanText(text), engines: ['built-in'] }),
+    scan: (text) => ({ hits: scanText(text) }),
     fetchImpl: async (url, init) => {
       calls.push({ url, init, body: JSON.parse(init.body) })
       return queue.shift()
@@ -194,15 +194,15 @@ test('packet: opinion words inside a code block are not an opinion', () => {
   assert.deepEqual(opinionLines(text), [6])
 })
 
-test('scan: gitleaks is optional, and a broken run is an error instead of a clean result', () => {
-  const missing = () => ({ error: Object.assign(new Error('spawn gitleaks ENOENT'), { code: 'ENOENT' }) })
-  assert.deepEqual(gitleaksScan('x', missing), { available: false, hits: [] })
+test('scan: a rule scan that broke or timed out is an error instead of a clean result', () => {
+  const timedOut = () => ({ error: Object.assign(new Error('spawnSync ETIMEDOUT'), { code: 'ETIMEDOUT' }) })
+  assert.match(rulesetScan('x', timedOut).error, /did not finish \(ETIMEDOUT\)/)
 
-  const broken = () => ({ status: 2, stdout: '' })
-  assert.match(gitleaksScan('x', broken).error, /gitleaks failed/)
+  const crashed = () => ({ status: 1, stdout: '' })
+  assert.match(scanForSecrets('x', crashed).error, /did not finish/)
 
-  const found = () => ({ status: 0, stdout: JSON.stringify([{ StartLine: 4, RuleID: 'github-pat', Secret: 'REDACTED' }]) })
-  assert.deepEqual(gitleaksScan('x', found).hits, [{ line: 4, rule: 'gitleaks:github-pat' }])
+  const garbled = () => ({ status: 0, stdout: 'not json' })
+  assert.match(rulesetScan('x', garbled).error, /could not be read/)
 })
 
 test('guard: denies where nobody can answer a prompt, asks everywhere else', () => {

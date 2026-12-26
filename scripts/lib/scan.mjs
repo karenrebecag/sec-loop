@@ -1,9 +1,11 @@
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 // Evidence packets leave the machine for another model, so this runs before every send.
 // The idea of a fail-closed scan that reports positions and never the matched text comes from
-// model-crosscheck (scan.sh); the rule set follows the well-known token formats gitleaks covers.
+// model-crosscheck (scan.sh).
 export const RULES = [
   { id: 'private-key', re: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ },
   { id: 'aws-access-key', re: /(?<![A-Za-z0-9])A[KS]IA[0-9A-Z]{16}(?![A-Za-z0-9])/ },
@@ -41,32 +43,30 @@ export function scanFiles(files) {
   )
 }
 
-// gitleaks carries a far larger, maintained rule set than the built-in list, so it is used
-// whenever it is installed. It filters low-entropy matches, which the built-in rules do not,
-// so the two are combined instead of one replacing the other.
-export function gitleaksScan(text, run = spawnSync) {
-  const result = run('gitleaks', ['stdin', '--no-banner', '--log-level', 'error', '--redact', '--report-format', 'json', '--report-path', '-', '--exit-code', '0'], {
-    input: text,
-    encoding: 'utf8',
-    timeout: 30_000,
-  })
-  if (result.error && result.error.code === 'ENOENT') return { available: false, hits: [] }
+const WORKER = join(dirname(fileURLToPath(import.meta.url)), 'detect-worker.mjs')
+export const SCAN_TIMEOUT_MS = 20_000
+
+// The gitleaks rule set, run by the port in detect.mjs. It runs in a child process with a
+// deadline because those rules were written for Go's linear-time engine and JavaScript
+// backtracks: a pathological input must end as a failed scan, never as a hung one.
+export function rulesetScan(text, run = spawnSync) {
+  const result = run(process.execPath, [WORKER], { input: text, encoding: 'utf8', timeout: SCAN_TIMEOUT_MS, maxBuffer: 1 << 26 })
   if (result.error || result.status !== 0) {
-    return { available: true, hits: [], error: `gitleaks failed: ${result.error ? result.error.message : `exit ${result.status}`}` }
+    const cause = result.error ? result.error.code || result.error.message : `exit ${result.status}`
+    return { hits: [], error: `the rule scan did not finish (${cause})` }
   }
   try {
-    const findings = JSON.parse(result.stdout || '[]')
-    return { available: true, hits: findings.map((finding) => ({ line: finding.StartLine, rule: `gitleaks:${finding.RuleID}` })) }
+    return { hits: JSON.parse(result.stdout).map((hit) => ({ line: hit.line, rule: `gitleaks:${hit.rule}` })) }
   } catch {
-    return { available: true, hits: [], error: 'gitleaks printed a report that could not be read' }
+    return { hits: [], error: 'the rule scan printed a result that could not be read' }
   }
 }
 
-// Returns { hits, error?, engines }. Fails closed: a scanner that is present but broke is an
-// error, never a clean result.
+// Returns { hits, error? }. Fails closed: a scan that broke is an error, never a clean result.
+// The built-in rules stay because they have no entropy filter: for text about to leave the
+// machine, a key-shaped string that looks like a placeholder is still worth stopping on.
 export function scanForSecrets(text, run = spawnSync) {
-  const external = gitleaksScan(text, run)
-  const hits = [...scanText(text), ...external.hits]
-  const engines = external.available ? ['built-in', 'gitleaks'] : ['built-in']
-  return external.error ? { hits, engines, error: external.error } : { hits, engines }
+  const ruleset = rulesetScan(text, run)
+  const hits = [...scanText(text), ...ruleset.hits]
+  return ruleset.error ? { hits, error: ruleset.error } : { hits }
 }
