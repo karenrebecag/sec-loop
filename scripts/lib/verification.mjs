@@ -11,7 +11,16 @@ import { resolveInside } from './paths.mjs'
 
 export const VERIFICATIONS_DIR = '.sec-loop/verifications'
 export const GATES = ['process', 'reachability', 'real_impact', 'poc_validation', 'math_bounds', 'environment']
-export const VERDICTS = ['TRUE_POSITIVE', 'FALSE_POSITIVE']
+// Three verdicts, because "not proved" and "disproved" are different results. FALSE_POSITIVE is
+// an affirmative refutation: a gate fails and cites the line that makes it fail. UNVERIFIED is
+// what the evidence or the environment could not settle: a proof that would not run, a target
+// that was unreachable, a phase with no concrete evidence. Folding those into FALSE_POSITIVE
+// would dismiss real bugs on the strength of a test that never worked.
+export const VERDICTS = ['TRUE_POSITIVE', 'FALSE_POSITIVE', 'UNVERIFIED']
+// What a gate's pass may hold besides true and false: the gate could not be decided.
+export const BLOCKED = 'blocked'
+// What an UNVERIFIED record owes its reader: what stopped the check, and the test that settles it.
+export const UNVERIFIED_FIELDS = ['constraint', 'next']
 export const BUG_CLASSES = ['memory_corruption', 'logic', 'race_condition', 'integer', 'crypto', 'injection', 'information_disclosure', 'denial_of_service', 'deserialization', 'other']
 // How many devil's-advocate questions each route has to answer.
 export const QUESTIONS = { standard: 7, deep: 13 }
@@ -109,8 +118,8 @@ function checkGates(root, record, cache) {
   for (const name of GATES) {
     const gate = gates[name]
     const notApplicable = name === 'math_bounds' && gate && gate.pass === 'n/a'
-    if (!gate || !(typeof gate.pass === 'boolean' || notApplicable) || !filled(gate.evidence)) {
-      errors.push(`gates.${name}: needs pass (true or false${name === 'math_bounds' ? ', or "n/a"' : ''}) and evidence`)
+    if (!gate || !(typeof gate.pass === 'boolean' || gate.pass === BLOCKED || notApplicable) || !filled(gate.evidence)) {
+      errors.push(`gates.${name}: needs pass (true, false or "${BLOCKED}"${name === 'math_bounds' ? ', or "n/a"' : ''}) and evidence`)
       continue
     }
     // Rejecting a finding is a claim about the code too: the gate that fails has to point at
@@ -129,33 +138,54 @@ function checkCoherence(record) {
   const blocked = (phases.data_flow?.environment || []).some((item) => item.effect === 'prevents')
   if (gates.environment?.pass === true && blocked) errors.push('gates.environment passes but a protection is recorded as preventing exploitation')
   if (gates.math_bounds?.pass === 'n/a' && phases.exploitability?.bounds?.applicable === true) errors.push('gates.math_bounds is n/a but a bounds proof is recorded as applicable')
-  const failed = GATES.filter((name) => gates[name]?.pass === false)
-  const expected = failed.length === 0 ? 'TRUE_POSITIVE' : 'FALSE_POSITIVE'
-  if (!VERDICTS.includes(record.verdict)) errors.push(`verdict: must be ${VERDICTS.join(' or ')}`)
-  else if (record.verdict !== expected) errors.push(`verdict is ${record.verdict} but the gates give ${expected}${failed.length > 0 ? ` (failed: ${failed.join(', ')})` : ''}`)
+  if (!VERDICTS.includes(record.verdict)) return [...errors, `verdict: must be ${VERDICTS.join(', ')}`]
+  const { expected, reason } = verdictFromGates(gates)
+  if (record.verdict !== expected) {
+    errors.push(expected === 'UNVERIFIED' ? `verdict is ${record.verdict} but should be UNVERIFIED: ${reason}` : `verdict is ${record.verdict} but the gates give ${expected} (${reason})`)
+  }
+  if (record.verdict === 'UNVERIFIED') {
+    const missing = UNVERIFIED_FIELDS.filter((field) => !filled(record[field]))
+    if (missing.length > 0) errors.push(`verdict UNVERIFIED: needs constraint (what blocked the check) and next (the discriminating test that would settle it); missing: ${missing.join(', ')}`)
+  }
   return errors
 }
 
+// A refutation is a gate that fails and has to cite code for it (checkGates). `process` is left
+// out: it has no line to cite, and failing it says the evidence is missing, which settles
+// nothing. One refutation decides the finding even when other gates stayed open.
+function verdictFromGates(gates) {
+  const refuted = GATES.filter((name) => name !== 'process' && gates[name]?.pass === false)
+  if (refuted.length > 0) return { expected: 'FALSE_POSITIVE', reason: `refuted by: ${refuted.join(', ')}` }
+  const open = GATES.filter((name) => gates[name]?.pass === BLOCKED || (name === 'process' && gates[name]?.pass === false))
+  if (open.length > 0) return { expected: 'UNVERIFIED', reason: `no gate refutes the finding with a cited line, and these were not settled: ${open.join(', ')}` }
+  return { expected: 'TRUE_POSITIVE', reason: 'every gate passes; FALSE_POSITIVE needs a gate that fails with a citation, UNVERIFIED a gate that is blocked' }
+}
+
+// A proof that fails to discriminate has shown nothing either way. Without this pointer the
+// easy exit from a rejected TRUE_POSITIVE is to flip it to FALSE_POSITIVE, which it is not.
+const ORACLE_WAY_OUT = `; if the proof cannot be made discriminating, set gates.poc_validation.pass to "${BLOCKED}" and the verdict to UNVERIFIED, not FALSE_POSITIVE`
+
 // The gates are filled in by the model that argues the finding, so a TRUE_POSITIVE also has to
 // survive a check the model cannot talk its way through: the recorded proof must tell the bug
-// apart from its absence. Rejecting a finding claims no proof, so it needs no oracle.
+// apart from its absence. Rejecting a finding or leaving it open claims no proof, so neither
+// needs an oracle.
 async function checkOracle(root, record, { oracleTimeoutMs } = {}) {
   if (record.verdict !== 'TRUE_POSITIVE') return []
   const where = 'phases.poc.oracle: TRUE_POSITIVE needs a discriminating oracle'
   const spec = record.phases?.poc?.oracle
-  if (spec === undefined || spec === null) return [`${where}: no oracle is recorded`]
+  if (spec === undefined || spec === null) return [`${where}: no oracle is recorded${ORACLE_WAY_OUT}`]
   try {
     const { verdict, reason } = await runOracle(root, spec, oracleTimeoutMs === undefined ? {} : { timeoutMs: oracleTimeoutMs })
-    return verdict === 'discriminating' ? [] : [`${where}: the oracle is ${verdict} (${reason})`]
+    return verdict === 'discriminating' ? [] : [`${where}: the oracle is ${verdict} (${reason})${ORACLE_WAY_OUT}`]
   } catch (error) {
     // Every failure counts against the record, an unreadable output as much as a bad pattern:
     // a proof that could not be judged must not pass.
-    return [`${where}: ${error.message}`]
+    return [`${where}: ${error.message}${ORACLE_WAY_OUT}`]
   }
 }
 
 // Returns the list of problems; empty means the record is complete, its verdict follows from
-// its gates and, for a TRUE_POSITIVE, its proof is discriminating. It says nothing about
+// its gates, a TRUE_POSITIVE has a discriminating proof and an UNVERIFIED says what blocked it. It says nothing about
 // whether the reasoning is right.
 export async function checkVerification(root, record, options = {}) {
   if (!record || typeof record !== 'object') return ['the record must be a JSON object']

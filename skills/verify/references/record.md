@@ -82,7 +82,20 @@ A **citation** is `{ "file": "src/notes.mjs", "line": 12, "quote": "return store
 - `poc.executable`, `poc.unit_test`: `{ "path": "..." }` or `{ "skipped": "why" }`.
 - `poc.oracle.positive`: `output_path` (the saved output of the attack run) and `success_patterns` (regular expressions; one must match it). `command` is optional and only informs the reader.
 - `poc.oracle.negative_control`: `output_path` (the saved output of the same run without the attack: the legitimate user, the benign input) and `baseline_patterns` (one must match it, which shows the control ran). `command` is optional.
-- `gates.<name>.pass`: `true` or `false`. `math_bounds` may be `"n/a"`.
+- `gates.<name>.pass`: `true`, `false` (refuted: the gate cites the line that makes it fail), or `"blocked"` (it could not be decided: the proof did not run, the target was unreachable, the code was missing). `math_bounds` may be `"n/a"`.
+- `verdict`: `TRUE_POSITIVE`, `FALSE_POSITIVE`, or `UNVERIFIED`.
+- `constraint`, `next`: top-level strings, required when the verdict is `UNVERIFIED`. `constraint` is what blocked the check; `next` is the discriminating test that would settle it.
+
+An `UNVERIFIED` record differs from the example above only in these fields:
+
+```json
+{
+  "gates": { "poc_validation": { "pass": "blocked", "evidence": "the staging host refused the connection" } },
+  "verdict": "UNVERIFIED",
+  "constraint": "the staging host was unreachable, so the proof never ran",
+  "next": "run the proof as bob and as alice against a reachable instance and compare the two outputs"
+}
+```
 
 ## What the check enforces
 
@@ -90,8 +103,9 @@ A **citation** is `{ "file": "src/notes.mjs", "line": 12, "quote": "return store
 - Every citation matches its file.
 - A gate that fails (other than `process`) carries `at`, a citation of the line that makes it fail.
 - The gates agree with the phases: `reachability` cannot pass with `attacker_control.level` `none` or a `trusted` source, and `environment` cannot pass with a protection marked `prevents`.
-- The verdict is `TRUE_POSITIVE` exactly when every gate passes.
-- A `TRUE_POSITIVE` carries `phases.poc.oracle` and the oracle judges it `discriminating`. A missing, invalid, `non_discriminating` or `inconclusive` oracle is listed as a problem. A `FALSE_POSITIVE` needs no oracle.
+- The verdict follows from the gates. `FALSE_POSITIVE` when a gate other than `process` is `false`: one cited refutation decides it, even if another gate is blocked. Otherwise `UNVERIFIED` when a gate is `"blocked"` or `process` is `false` (missing evidence refutes nothing). Otherwise `TRUE_POSITIVE`. A record that declares another verdict is listed as a problem, with the verdict it should carry.
+- An `UNVERIFIED` record carries `constraint` and `next`.
+- A `TRUE_POSITIVE` carries `phases.poc.oracle` and the oracle judges it `discriminating`. A missing, invalid, `non_discriminating` or `inconclusive` oracle is listed as a problem; if the proof cannot be made discriminating, set `poc_validation` to `"blocked"` and the verdict to `UNVERIFIED`. `FALSE_POSITIVE` and `UNVERIFIED` need no oracle.
 
 ## The oracle
 

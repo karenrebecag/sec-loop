@@ -19,6 +19,7 @@ const oracle = (successPatterns = ['"owner":"alice"']) => ({
   negative_control: { output_path: 'evidence/control.txt', baseline_patterns: ['^HTTP/1\\.1 403'] },
 })
 const NEEDS_ORACLE = 'phases.poc.oracle: TRUE_POSITIVE needs a discriminating oracle'
+const WAY_OUT = '; if the proof cannot be made discriminating, set gates.poc_validation.pass to "blocked" and the verdict to UNVERIFIED, not FALSE_POSITIVE'
 const at = (line, quote) => ({ file: 'notes.mjs', line, quote })
 const gate = (pass, extra = {}) => ({ pass, evidence: 'see the data flow phase', ...extra })
 
@@ -146,14 +147,14 @@ const withOracle = (value) => {
 
 test('verification: a TRUE_POSITIVE without an oracle is rejected', async () => {
   await withRepo(async (root) => {
-    assert.deepEqual(await checkVerification(root, withOracle(undefined)), [`${NEEDS_ORACLE}: no oracle is recorded`])
+    assert.deepEqual(await checkVerification(root, withOracle(undefined)), [`${NEEDS_ORACLE}: no oracle is recorded${WAY_OUT}`])
   })
 })
 
 test('verification: a TRUE_POSITIVE whose oracle does not discriminate is rejected', async () => {
   await withRepo(async (root) => {
-    assert.deepEqual(await checkVerification(root, withOracle(oracle(['^GET /notes/n1']))), [`${NEEDS_ORACLE}: the oracle is non_discriminating (noise_match)`])
-    assert.deepEqual(await checkVerification(root, withOracle(oracle(['404 Not Found']))), [`${NEEDS_ORACLE}: the oracle is inconclusive (positive_no_match)`])
+    assert.deepEqual(await checkVerification(root, withOracle(oracle(['^GET /notes/n1']))), [`${NEEDS_ORACLE}: the oracle is non_discriminating (noise_match)${WAY_OUT}`])
+    assert.deepEqual(await checkVerification(root, withOracle(oracle(['404 Not Found']))), [`${NEEDS_ORACLE}: the oracle is inconclusive (positive_no_match)${WAY_OUT}`])
     assert.deepEqual(await checkVerification(root, withOracle(oracle(['owner (alice']))).then((problems) => problems.length), 1)
   })
 })
@@ -162,7 +163,7 @@ test('verification: a TRUE_POSITIVE whose oracle pattern never finishes is rejec
   await withRepo(async (root) => {
     writeFileSync(join(root, 'evidence', 'positive.txt'), `${'a'.repeat(64)}!\n`)
     const problems = await checkVerification(root, withOracle(oracle(['(a+)+$'])), { oracleTimeoutMs: 150 })
-    assert.deepEqual(problems, [`${NEEDS_ORACLE}: pattern success_patterns[0] did not finish within 150 ms (possible catastrophic backtracking)`])
+    assert.deepEqual(problems, [`${NEEDS_ORACLE}: pattern success_patterns[0] did not finish within 150 ms (possible catastrophic backtracking)${WAY_OUT}`])
   })
 })
 
@@ -170,5 +171,56 @@ test('verification: a FALSE_POSITIVE needs no oracle', async () => {
   await withRepo(async (root) => {
     const gates = { ...record().gates, environment: gate(false, { at: at(2, 'store.get(noteId)') }) }
     assert.deepEqual(await checkVerification(root, { ...withOracle(undefined), gates, verdict: 'FALSE_POSITIVE' }), [])
+  })
+})
+
+const blockedGates = () => ({ ...record().gates, poc_validation: gate('blocked', { evidence: 'the staging host refused the connection' }) })
+const UNSETTLED = { constraint: 'the staging host was unreachable, so the proof never ran', next: 'run the proof as bob and as alice against a reachable instance and compare the two outputs' }
+
+test('verification: a blocked check that claims FALSE_POSITIVE is rejected as UNVERIFIED', async () => {
+  await withRepo(async (root) => {
+    const problems = await checkVerification(root, record({ gates: blockedGates(), verdict: 'FALSE_POSITIVE' }))
+    assert.deepEqual(problems, ['verdict is FALSE_POSITIVE but should be UNVERIFIED: no gate refutes the finding with a cited line, and these were not settled: poc_validation'])
+  })
+})
+
+test('verification: missing evidence alone does not refute a finding', async () => {
+  await withRepo(async (root) => {
+    const gates = { ...record().gates, process: gate(false) }
+    assert.match((await checkVerification(root, record({ gates, verdict: 'FALSE_POSITIVE' }))).join('\n'), /should be UNVERIFIED: .*not settled: process/)
+  })
+})
+
+test('verification: a blocked check cannot be claimed as TRUE_POSITIVE', async () => {
+  await withRepo(async (root) => {
+    assert.match((await checkVerification(root, record({ gates: blockedGates() }))).join('\n'), /verdict is TRUE_POSITIVE but should be UNVERIFIED/)
+  })
+})
+
+test('verification: an UNVERIFIED record that says what blocked it and what settles it is accepted', async () => {
+  await withRepo(async (root) => {
+    assert.deepEqual(await checkVerification(root, { ...withOracle(undefined), gates: blockedGates(), verdict: 'UNVERIFIED', ...UNSETTLED }), [])
+  })
+})
+
+test('verification: an UNVERIFIED record without constraint and next is rejected', async () => {
+  await withRepo(async (root) => {
+    const bare = record({ gates: blockedGates(), verdict: 'UNVERIFIED' })
+    assert.deepEqual(await checkVerification(root, bare), ['verdict UNVERIFIED: needs constraint (what blocked the check) and next (the discriminating test that would settle it); missing: constraint, next'])
+    assert.match((await checkVerification(root, { ...bare, constraint: UNSETTLED.constraint })).join('\n'), /missing: next$/)
+  })
+})
+
+test('verification: UNVERIFIED is not a way around gates that all pass', async () => {
+  await withRepo(async (root) => {
+    assert.match((await checkVerification(root, record({ verdict: 'UNVERIFIED', ...UNSETTLED }))).join('\n'), /verdict is UNVERIFIED but the gates give TRUE_POSITIVE/)
+  })
+})
+
+test('verification: one cited refutation decides FALSE_POSITIVE even with another gate blocked', async () => {
+  await withRepo(async (root) => {
+    const gates = { ...blockedGates(), environment: gate(false, { at: at(2, 'store.get(noteId)') }) }
+    assert.deepEqual(await checkVerification(root, record({ gates, verdict: 'FALSE_POSITIVE' })), [])
+    assert.match((await checkVerification(root, record({ gates, verdict: 'UNVERIFIED', ...UNSETTLED }))).join('\n'), /verdict is UNVERIFIED but the gates give FALSE_POSITIVE \(refuted by: environment\)/)
   })
 })
