@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
+import { runOracle } from './oracle.mjs'
 import { resolveInside } from './paths.mjs'
 
 // Checks a verification record: the written-down answer to "is this finding real?". The phases,
@@ -135,9 +136,28 @@ function checkCoherence(record) {
   return errors
 }
 
-// Returns the list of problems; empty means the record is complete and its verdict follows
-// from its gates. It says nothing about whether the reasoning is right.
-export function checkVerification(root, record) {
+// The gates are filled in by the model that argues the finding, so a TRUE_POSITIVE also has to
+// survive a check the model cannot talk its way through: the recorded proof must tell the bug
+// apart from its absence. Rejecting a finding claims no proof, so it needs no oracle.
+async function checkOracle(root, record, { oracleTimeoutMs } = {}) {
+  if (record.verdict !== 'TRUE_POSITIVE') return []
+  const where = 'phases.poc.oracle: TRUE_POSITIVE needs a discriminating oracle'
+  const spec = record.phases?.poc?.oracle
+  if (spec === undefined || spec === null) return [`${where}: no oracle is recorded`]
+  try {
+    const { verdict, reason } = await runOracle(root, spec, oracleTimeoutMs === undefined ? {} : { timeoutMs: oracleTimeoutMs })
+    return verdict === 'discriminating' ? [] : [`${where}: the oracle is ${verdict} (${reason})`]
+  } catch (error) {
+    // Every failure counts against the record, an unreadable output as much as a bad pattern:
+    // a proof that could not be judged must not pass.
+    return [`${where}: ${error.message}`]
+  }
+}
+
+// Returns the list of problems; empty means the record is complete, its verdict follows from
+// its gates and, for a TRUE_POSITIVE, its proof is discriminating. It says nothing about
+// whether the reasoning is right.
+export async function checkVerification(root, record, options = {}) {
   if (!record || typeof record !== 'object') return ['the record must be a JSON object']
   const cache = new Map()
   const phases = record.phases && typeof record.phases === 'object' ? record.phases : {}
@@ -154,5 +174,6 @@ export function checkVerification(root, record) {
     ...(route ? checkDevilsAdvocate(phases.devils_advocate, route) : []),
     ...checkGates(root, record, cache),
   ]
-  return record.gates && typeof record.gates === 'object' ? [...errors, ...checkCoherence({ ...record, phases })] : errors
+  const coherence = record.gates && typeof record.gates === 'object' ? checkCoherence({ ...record, phases }) : []
+  return [...errors, ...coherence, ...(await checkOracle(root, { ...record, phases }, options))]
 }

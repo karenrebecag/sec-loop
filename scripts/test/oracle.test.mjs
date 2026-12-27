@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
-import { OracleError, evaluateOracle, runOracle } from '../lib/oracle.mjs'
+import { OracleError, evaluateOracle, evaluateOracleWithTimeout, runOracle } from '../lib/oracle.mjs'
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'sec-loop.mjs')
 const POSITIVE = 'GET /notes/n1 as bob\nHTTP/1.1 200 OK\n{"owner":"alice","body":"secret"}\n'
@@ -25,7 +25,12 @@ const spec = (overrides = {}) => ({
   ...overrides,
 })
 
-function withWorkspace(run) {
+// Nested quantifiers over a run that can never reach the end of the line: exponential backtracking.
+const CATASTROPHIC = '(a+)+$'
+const BACKTRACKING_INPUT = `${'a'.repeat(64)}!\n`
+const SHORT_TIMEOUT_MS = 150
+
+async function withWorkspace(run) {
   const base = mkdtempSync(join(tmpdir(), 'sec-loop-oracle-'))
   const root = join(base, 'workspace')
   mkdirSync(join(root, 'evidence'), { recursive: true })
@@ -33,7 +38,7 @@ function withWorkspace(run) {
   writeFileSync(join(root, 'evidence', 'control.txt'), CONTROL)
   writeFileSync(join(base, 'outside.txt'), CONTROL)
   try {
-    return run(root, base)
+    return await run(root, base)
   } finally {
     rmSync(base, { recursive: true, force: true })
   }
@@ -82,41 +87,61 @@ test('oracle: a pattern that matches empty output is rejected, so a silent contr
   assert.throws(() => evaluateOracle(input({ baselinePatterns: [] })), /baseline_patterns: needs at least one pattern/)
 })
 
-test('oracle: the positive and the control must be two distinct files', () => {
-  withWorkspace((root) => {
+test('oracle: the positive and the control must be two distinct files', async () => {
+  await withWorkspace(async (root) => {
     const samePath = spec({ negative_control: { output_path: 'evidence/positive.txt', baseline_patterns: ['200 OK'] } })
-    assert.throws(() => runOracle(root, samePath), /two distinct output files/)
+    await assert.rejects(runOracle(root, samePath), /two distinct output files/)
     symlinkSync(join(root, 'evidence', 'positive.txt'), join(root, 'evidence', 'alias.txt'))
     const aliased = spec({ negative_control: { output_path: 'evidence/alias.txt', baseline_patterns: ['200 OK'] } })
-    assert.throws(() => runOracle(root, aliased), /two distinct output files/)
+    await assert.rejects(runOracle(root, aliased), /two distinct output files/)
   })
 })
 
-test('oracle: an output path that leaves the workspace is rejected', () => {
-  withWorkspace((root, base) => {
+test('oracle: an output path that leaves the workspace is rejected', async () => {
+  await withWorkspace(async (root, base) => {
     const escapes = ['../outside.txt', join(base, 'outside.txt'), 'evidence/missing.txt']
     for (const outputPath of escapes) {
       const outside = spec({ negative_control: { output_path: outputPath, baseline_patterns: ['403'] } })
-      assert.throws(() => runOracle(root, outside), (error) => error instanceof OracleError && /negative_control\.output_path/.test(error.message))
+      await assert.rejects(runOracle(root, outside), (error) => error instanceof OracleError && /negative_control\.output_path/.test(error.message))
     }
     symlinkSync(join(base, 'outside.txt'), join(root, 'evidence', 'link.txt'))
     const linked = spec({ negative_control: { output_path: 'evidence/link.txt', baseline_patterns: ['403'] } })
-    assert.throws(() => runOracle(root, linked), /negative_control\.output_path/)
+    await assert.rejects(runOracle(root, linked), /negative_control\.output_path/)
   })
 })
 
-test('oracle: a positive run that exited non-zero still counts when its output matches', () => {
-  withWorkspace((root) => {
+test('oracle: a positive run that exited non-zero still counts when its output matches', async () => {
+  await withWorkspace(async (root) => {
     writeFileSync(join(root, 'evidence', 'positive.txt'), `${POSITIVE}Traceback (most recent call last):\nexit status 1\n`)
     const failed = spec({ positive: { command: 'python3 poc.py', exit_code: 1, output_path: 'evidence/positive.txt', success_patterns: ['"owner":"alice"'] } })
-    const result = runOracle(root, failed)
+    const result = await runOracle(root, failed)
     assert.equal(result.verdict, 'discriminating')
     assert.equal(result.positivePath, 'evidence/positive.txt')
   })
 })
 
-test('oracle: the command prints one JSON line and exits 0 only for a discriminating proof', () => {
-  withWorkspace((root) => {
+test('oracle: a pattern that backtracks without end is cut off and is an error, never a verdict', async () => {
+  const stuck = input({ positiveOutput: BACKTRACKING_INPUT, successPatterns: ['"owner":"alice"', CATASTROPHIC] })
+  await assert.rejects(
+    evaluateOracleWithTimeout(stuck, { timeoutMs: SHORT_TIMEOUT_MS }),
+    (error) => error instanceof OracleError && error.message === `pattern success_patterns[1] did not finish within ${SHORT_TIMEOUT_MS} ms (possible catastrophic backtracking)`,
+  )
+  await withWorkspace(async (root) => {
+    writeFileSync(join(root, 'evidence', 'positive.txt'), BACKTRACKING_INPUT)
+    const slow = spec({ positive: { output_path: 'evidence/positive.txt', success_patterns: [CATASTROPHIC] } })
+    await assert.rejects(runOracle(root, slow, { timeoutMs: SHORT_TIMEOUT_MS }), (error) => error instanceof OracleError && /success_patterns\[0\] did not finish within/.test(error.message))
+  })
+})
+
+test('oracle: the worker path gives the same verdicts and errors as the direct evaluation', async () => {
+  const cases = [input(), input({ successPatterns: ['^GET /notes/n1'] }), input({ controlOutput: 'curl: (7) Failed to connect\n' })]
+  for (const item of cases) assert.deepEqual(await evaluateOracleWithTimeout(item), evaluateOracle(item))
+  await assert.rejects(evaluateOracleWithTimeout(input({ successPatterns: ['leaked (admin'] })), (error) => error instanceof OracleError && /invalid regular expression/.test(error.message))
+  await assert.rejects(evaluateOracleWithTimeout(input({ baselinePatterns: ['.*'] })), (error) => error instanceof OracleError && /matches empty output/.test(error.message))
+})
+
+test('oracle: the command prints one JSON line and exits 0 only for a discriminating proof', async () => {
+  await withWorkspace((root) => {
     const run = (name, oracle) => {
       writeFileSync(join(root, name), JSON.stringify({ finding_id: 'F-001', phases: { poc: { oracle } } }))
       return spawnSync(process.execPath, [CLI, 'oracle', name], { cwd: root, encoding: 'utf8' })

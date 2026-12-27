@@ -91,18 +91,20 @@ A **citation** is `{ "file": "src/notes.mjs", "line": 12, "quote": "return store
 - A gate that fails (other than `process`) carries `at`, a citation of the line that makes it fail.
 - The gates agree with the phases: `reachability` cannot pass with `attacker_control.level` `none` or a `trusted` source, and `environment` cannot pass with a protection marked `prevents`.
 - The verdict is `TRUE_POSITIVE` exactly when every gate passes.
+- A `TRUE_POSITIVE` carries `phases.poc.oracle` and the oracle judges it `discriminating`. A missing, invalid, `non_discriminating` or `inconclusive` oracle is listed as a problem. A `FALSE_POSITIVE` needs no oracle.
 
 ## The oracle
 
-`sec-loop.mjs oracle <record.json>` reads `phases.poc.oracle` and prints one JSON line. A `TRUE_POSITIVE` needs `"verdict": "discriminating"` (exit 0). `check` does not run it: run both.
+`sec-loop.mjs oracle <record.json>` reads `phases.poc.oracle` and prints one JSON line. A `TRUE_POSITIVE` needs `"verdict": "discriminating"` (exit 0). `check` runs the same oracle and refuses a `TRUE_POSITIVE` without it; run `oracle` on its own to see why a proof fails.
 
 | Verdict | Exit | Meaning |
 |---|---|---|
 | `discriminating` | 0 | A success pattern matches the positive output, a baseline pattern matches the control, and no success pattern matches the control |
 | `non_discriminating` | 1 | A success pattern also matches the control (`reason: noise_match`, listed in `noise_matches`): the proof fires with or without the bug |
 | `inconclusive` | 10 | The positive output has no success pattern (`positive_no_match`), or the control has no baseline pattern (`control_no_baseline`), so it may never have run |
-| none | 64 | The oracle is invalid: a pattern that does not compile or that matches empty output, an output file that is missing, outside the repository, or larger than 1 MiB, or the same file given twice |
+| none | 64 | The oracle is invalid: a pattern that does not compile or that matches empty output, an output file that is missing, outside the repository, or larger than 1 MiB, the same file given twice, or a pattern that did not finish within 1000 ms |
 
 - The two outputs are two different files inside the repository, with paths relative to it.
 - Patterns are JavaScript regular expressions, matched per line (`^` and `$` anchor to a line). An invalid one is an error, never a substring match.
+- Matching runs under a hard limit of 1000 ms. A pattern that backtracks past it is an error, never a verdict: rewrite it without nested quantifiers.
 - The exit code of the proof is not read: an exploit may exit non-zero and still work. Only the patterns decide.

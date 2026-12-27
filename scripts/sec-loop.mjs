@@ -27,8 +27,9 @@ const USAGE = `Usage: sec-loop.mjs <command>
                               (exit 0 clean, 1 hit, 2 error; prints file:line:rule only)
   lock <test>                 record the test's hash after its first red run
   check <record.json>         check a verification record: every phase present, every cited
-                              line quoted as it is in the file, and a verdict that follows
-                              from the gates (exit 0 ok, 1 problems listed)
+                              line quoted as it is in the file, a verdict that follows from
+                              the gates, and for a TRUE_POSITIVE a discriminating oracle
+                              (exit 0 ok, 1 problems listed)
   oracle <record.json>        judge the proof of a verification record from its two recorded
                               outputs: the positive run must show a success pattern, the
                               negative control must show a baseline pattern, and no success
@@ -117,7 +118,7 @@ function parseOptions(args, valued, flags = []) {
   return options
 }
 
-function commandCheck(root, file) {
+async function commandCheck(root, file) {
   if (!file) fail('check needs the path of a verification record')
   let record
   try {
@@ -125,18 +126,18 @@ function commandCheck(root, file) {
   } catch (error) {
     fail(`cannot read the record: ${error.message}`)
   }
-  const problems = checkVerification(root, record)
+  const problems = await checkVerification(root, record)
   problems.forEach((problem) => process.stdout.write(`- ${problem}\n`))
   process.stdout.write(problems.length > 0 ? `VERIFICATION: INCOMPLETE (${problems.length})\n` : `VERIFICATION: OK ${record.verdict}\n`)
   process.exit(problems.length > 0 ? 1 : 0)
 }
 
-function commandOracle(root, file) {
+async function commandOracle(root, file) {
   if (!file) fail('oracle needs the path of a verification record')
   try {
     const record = JSON.parse(readFileSync(resolve(root, file), 'utf8'))
     // A bare oracle object is accepted too, so the proof can be judged before the record is whole.
-    const { verdict, reason, matched, noiseMatches, positivePath, controlPath } = runOracle(root, record?.phases?.poc?.oracle ?? record)
+    const { verdict, reason, matched, noiseMatches, positivePath, controlPath } = await runOracle(root, record?.phases?.poc?.oracle ?? record)
     process.stdout.write(`${JSON.stringify({ verdict, reason, matched, noise_matches: noiseMatches, positive: positivePath, negative_control: controlPath })}\n`)
     process.exit(verdict === 'discriminating' ? EXIT.clean : verdict === 'non_discriminating' ? EXIT.findings : EXIT.incomplete)
   } catch (error) {
@@ -205,8 +206,8 @@ if (command === 'scope' && rest[0] === 'import') commandScopeImport(root, rest.s
 else if (command === 'scope') commandScope(root)
 else if (command === 'scan') commandScan(rest)
 else if (command === 'lock') commandLock(root, rest[0])
-else if (command === 'check') commandCheck(root, rest[0])
-else if (command === 'oracle') commandOracle(root, rest[0])
+else if (command === 'check') await commandCheck(root, rest[0])
+else if (command === 'oracle') await commandOracle(root, rest[0])
 else if (command === 'hunt') commandHunt(root, rest[0])
 else if (command === 'plan') commandPlan(root, rest)
 else if (command === 'validate') await commandValidate(root, rest)
