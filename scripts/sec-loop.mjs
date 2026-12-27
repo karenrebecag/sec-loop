@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync } from 'node:fs'
+import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { judgePacket } from './lib/judge.mjs'
 import { lockTest } from './lib/lock.mjs'
@@ -12,7 +12,7 @@ import { PlanError } from './lib/plan.mjs'
 import { runPlan, scaffoldPlan } from './lib/validate.mjs'
 import { runAblation } from './lib/ablate.mjs'
 import { HuntError, runHunt } from './lib/hunt.mjs'
-import { checkVerification } from './lib/verification.mjs'
+import { BindingError, FINDINGS_DIR, bindingId, checkVerification, computeBinding, missingParts, sealBinding, verdictBindingDecision } from './lib/verification.mjs'
 import { OracleError, runOracle } from './lib/oracle.mjs'
 
 const USAGE = `Usage: sec-loop.mjs <command>
@@ -29,7 +29,12 @@ const USAGE = `Usage: sec-loop.mjs <command>
   check <record.json>         check a verification record: every phase present, every cited
                               line quoted as it is in the file, a verdict that follows from
                               the gates, and for a TRUE_POSITIVE a discriminating oracle
-                              (exit 0 ok, 1 problems listed)
+                              (exit 0 ok, 1 problems listed). A sealed record must also
+                              still match its seal: the finding file, every cited file and
+                              the verdict are unchanged since \`seal\`
+  seal <record.json>          bind a complete verification record to the bytes it judged:
+                              writes the hashes of the finding file, of every cited file and
+                              of the verdict into the record (exit 0 sealed, 1 refused)
   oracle <record.json>        judge the proof of a verification record from its two recorded
                               outputs: the positive run must show a success pattern, the
                               negative control must show a baseline pattern, and no success
@@ -119,18 +124,54 @@ function parseOptions(args, valued, flags = []) {
   return options
 }
 
-async function commandCheck(root, file) {
-  if (!file) fail('check needs the path of a verification record')
-  let record
+function readRecord(root, file, command) {
+  if (!file) fail(`${command} needs the path of a verification record`)
   try {
-    record = JSON.parse(readFileSync(resolve(root, file), 'utf8'))
+    return JSON.parse(readFileSync(resolve(root, file), 'utf8'))
   } catch (error) {
-    fail(`cannot read the record: ${error.message}`)
+    return fail(`cannot read the record: ${error.message}`)
   }
+}
+
+async function commandCheck(root, file) {
+  const record = readRecord(root, file, 'check')
   const problems = await checkVerification(root, record)
   problems.forEach((problem) => process.stdout.write(`- ${problem}\n`))
-  process.stdout.write(problems.length > 0 ? `VERIFICATION: INCOMPLETE (${problems.length})\n` : `VERIFICATION: OK ${record.verdict}\n`)
-  process.exit(problems.length > 0 ? 1 : 0)
+  // Additive: records written before sealing existed carry no binding and are judged as before.
+  const sealed = record !== null && typeof record === 'object' && record.binding !== undefined
+  const binding = sealed ? verdictBindingDecision(root, record) : null
+  if (binding && !binding.ok) process.stdout.write(`- binding ${binding.code}: ${binding.reason}\n`)
+  if (problems.length > 0) process.stdout.write(`VERIFICATION: INCOMPLETE (${problems.length})\n`)
+  else if (binding && !binding.ok) process.stdout.write(`VERIFICATION: BINDING ${binding.code}\n`)
+  else process.stdout.write(`VERIFICATION: OK ${record.verdict}${binding ? ' SEALED' : ''}\n`)
+  process.exit(problems.length > 0 || (binding && !binding.ok) ? 1 : 0)
+}
+
+function refuseSeal(reason) {
+  process.stdout.write(`SEAL REFUSED: ${reason}\n`)
+  process.exit(1)
+}
+
+async function commandSeal(root, file) {
+  const record = readRecord(root, file, 'seal')
+  // A seal over a record that does not hold would authorize nothing, and would look like it did.
+  const problems = await checkVerification(root, record)
+  problems.forEach((problem) => process.stdout.write(`- ${problem}\n`))
+  if (problems.length > 0) refuseSeal(`VERIFICATION INCOMPLETE (${problems.length})`)
+  let binding
+  try {
+    binding = computeBinding(root, record)
+  } catch (error) {
+    if (!(error instanceof BindingError)) throw error
+    refuseSeal(error.message)
+  }
+  const missing = missingParts(binding)
+  if (missing.length > 0) refuseSeal(`not on disk: ${missing.join(', ')} (the finding is expected at ${FINDINGS_DIR}/${record.finding_id}.md)`)
+  const path = resolve(root, file)
+  // Renamed into place so an interrupted write cannot leave half a record.
+  writeFileSync(`${path}.tmp`, `${JSON.stringify(sealBinding(record, binding), null, 2)}\n`)
+  renameSync(`${path}.tmp`, path)
+  process.stdout.write(`SEALED ${bindingId(binding).slice(0, 12)}\n`)
 }
 
 async function commandOracle(root, file) {
@@ -208,6 +249,7 @@ else if (command === 'scope') commandScope(root)
 else if (command === 'scan') commandScan(rest)
 else if (command === 'lock') commandLock(root, rest[0])
 else if (command === 'check') await commandCheck(root, rest[0])
+else if (command === 'seal') await commandSeal(root, rest[0])
 else if (command === 'oracle') await commandOracle(root, rest[0])
 else if (command === 'hunt') commandHunt(root, rest[0])
 else if (command === 'plan') commandPlan(root, rest)

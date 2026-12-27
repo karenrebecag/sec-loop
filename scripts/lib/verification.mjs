@@ -1,4 +1,6 @@
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, lstatSync, readFileSync, statSync } from 'node:fs'
+import { isAbsolute, join, normalize, sep } from 'node:path'
 import { runOracle } from './oracle.mjs'
 import { resolveInside } from './paths.mjs'
 
@@ -207,3 +209,131 @@ export async function checkVerification(root, record, options = {}) {
   const coherence = record.gates && typeof record.gates === 'object' ? checkCoherence({ ...record, phases }) : []
   return [...errors, ...coherence, ...(await checkOracle(root, { ...record, phases }, options))]
 }
+
+// A verdict is an authorization to act on a finding, and it was granted for particular bytes:
+// the finding as written, the files it cites, and the claim it settles. The binding records
+// their hashes at sealing time so that a verdict outliving an edit to any of them stops
+// counting (OWASP LLM03: an ALLOW is re-verified against what it was granted for).
+export const FINDINGS_DIR = '.sec-loop/findings'
+export const BINDING_ALGO = 'sha256'
+// Stands in for the hash of a file that is not there, so a binding over a missing file can
+// never compare equal to one over an empty file.
+export const ABSENT = 'absent'
+
+// Something the binding refuses to hash, as opposed to something that changed.
+export class BindingError extends Error {}
+
+const SEALED_CLAIM_FIELDS = ['statement', 'root_cause', 'trigger', 'impact']
+const sha256Hex = (bytes) => createHash('sha256').update(bytes).digest('hex')
+const hex = (value) => (typeof value === 'string' ? value.trim().toLowerCase() : '')
+const refused = (code, reason) => ({ ok: false, code, reason })
+
+// JSON.stringify keeps insertion order, so the same record written by two tools would hash
+// differently. Keys are sorted by code unit, which does not depend on the locale.
+function canonical(value) {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(',')}}`
+  }
+  return JSON.stringify(value) ?? 'null'
+}
+
+function onDisk(path) {
+  try {
+    return lstatSync(path, { throwIfNoEntry: false }) !== undefined
+  } catch {
+    // What cannot be inspected is not assumed to be merely missing.
+    return true
+  }
+}
+
+function hashInside(root, file, where) {
+  if (typeof file !== 'string' || file === '') throw new BindingError(`${where}: needs a file path`)
+  const resolved = resolveInside(root, file)
+  if (resolved) {
+    if (!statSync(resolved.abs).isFile()) throw new BindingError(`${where}: ${file} is not a regular file`)
+    return { file: resolved.rel, sha256: sha256Hex(readFileSync(resolved.abs)) }
+  }
+  // resolveInside answers null for a missing file and for an escaping one alike. Only a path
+  // that stays inside by its own text and has nothing on disk is treated as deleted.
+  const escapes = isAbsolute(file) || file.split(/[\\/]/).includes('..')
+  if (escapes || onDisk(join(root, file))) throw new BindingError(`${where}: ${file} is not a path inside this repository`)
+  return { file: normalize(file).split(sep).join('/'), sha256: ABSENT }
+}
+
+function citations(record) {
+  const flow = record.phases?.data_flow ?? {}
+  const points = Array.isArray(flow.validation_points) ? flow.validation_points : []
+  const gates = record.gates && typeof record.gates === 'object' ? record.gates : {}
+  return [
+    ['phases.data_flow.source.at', flow.source?.at],
+    ['phases.data_flow.sink.at', flow.sink?.at],
+    ...points.map((point, index) => [`phases.data_flow.validation_points[${index}].at`, point?.at]),
+    ...GATES.map((name) => [`gates.${name}.at`, gates[name]?.at]),
+  ].filter(([, at]) => at !== undefined && at !== null)
+}
+
+function verdictDigest(record) {
+  const claim = record.claim && typeof record.claim === 'object' ? record.claim : {}
+  const gates = record.gates && typeof record.gates === 'object' ? record.gates : {}
+  return sha256Hex(canonical({
+    finding_id: record.finding_id,
+    verdict: record.verdict,
+    claim: Object.fromEntries(SEALED_CLAIM_FIELDS.map((field) => [field, claim[field]])),
+    gates: Object.fromEntries(GATES.map((name) => [name, gates[name]?.pass])),
+  }))
+}
+
+// Throws BindingError for what must not be hashed (a path outside the repository, a citation
+// without a file); a file that is simply gone is reported as ABSENT in the result.
+export function computeBinding(root, record) {
+  if (!record || typeof record !== 'object') throw new BindingError('the record must be a JSON object')
+  if (!filled(record.finding_id)) throw new BindingError('finding_id: missing')
+  const finding = hashInside(root, `${FINDINGS_DIR}/${record.finding_id}.md`, 'finding file')
+  const byFile = new Map(citations(record).map(([where, at]) => hashInside(root, at.file, where)).map((source) => [source.file, source]))
+  const sources = [...byFile.values()].sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0))
+  return { algo: BINDING_ALGO, finding: finding.sha256, sources, verdict_digest: verdictDigest(record) }
+}
+
+export const missingParts = (binding) => [
+  ...(binding.finding === ABSENT ? ['finding file'] : []),
+  ...binding.sources.filter((source) => source.sha256 === ABSENT).map((source) => `source ${source.file}`),
+]
+
+// One short id for the whole seal, for a person to compare two runs by eye.
+export const bindingId = (binding) => sha256Hex(canonical(binding))
+
+function staleParts(stored, current) {
+  if (!stored || typeof stored !== 'object') return ['binding (malformed)']
+  const sealed = Array.isArray(stored.sources) ? stored.sources : []
+  const sealedByFile = new Map(sealed.map((source) => [source?.file, hex(source?.sha256)]))
+  const cited = new Set(current.sources.map((source) => source.file))
+  return [
+    ...(stored.algo === BINDING_ALGO ? [] : ['algo']),
+    ...(hex(stored.finding) === current.finding ? [] : ['finding file']),
+    ...(hex(stored.verdict_digest) === current.verdict_digest ? [] : ['verdict_digest']),
+    ...(Array.isArray(stored.sources) && sealedByFile.size === sealed.length ? [] : ['sources (malformed)']),
+    ...current.sources.filter((source) => sealedByFile.get(source.file) !== source.sha256).map((source) => `source ${source.file}`),
+    ...[...sealedByFile.keys()].filter((file) => !cited.has(file)).map((file) => `source ${file} (sealed but no longer cited)`),
+  ]
+}
+
+// Never throws: whatever cannot be checked is refused, since a binding that failed to verify
+// must not read as one that held.
+export function verdictBindingDecision(root, record) {
+  try {
+    if (!record || typeof record !== 'object') return refused('UNVERIFIABLE', 'the record must be a JSON object')
+    if (record.binding === undefined) return refused('UNSEALED', 'the record carries no binding; seal it with `sec-loop.mjs seal`')
+    const current = computeBinding(root, record)
+    const missing = missingParts(current)
+    if (missing.length > 0) return refused('MISSING', `no longer on disk, so the seal cannot be verified: ${missing.join(', ')}`)
+    const stale = staleParts(record.binding, current)
+    if (stale.length > 0) return refused('STALE', `changed since the verdict was sealed: ${stale.join(', ')}`)
+    return { ok: true, code: 'SEALED', reason: '' }
+  } catch (error) {
+    if (error instanceof BindingError) return refused('UNBINDABLE', error.message)
+    return refused('UNVERIFIABLE', `the binding could not be checked (${error?.code || error?.name || 'error'})`)
+  }
+}
+
+export const sealBinding = (record, binding) => ({ ...record, binding })
