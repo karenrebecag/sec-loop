@@ -7,7 +7,14 @@ export const MODELS = {
   pro: 'kimi-k3.1-pro-abliterated',
 }
 
+// Version-less names each tier answers to (https://abliterator.ai/docs/models#aliases).
+const ALIASES = {
+  flash: 'deepseek-abliterated',
+  pro: 'kimi-abliterated',
+}
+
 const REQUEST_TIMEOUT_MS = 280_000
+const MODELS_TIMEOUT_MS = 10_000
 const MAX_ATTEMPTS = 3
 const MAX_WAIT_MS = 30_000
 // Their docs: retry 429 and 502 only. 400, 401, 402, 403 and 404 fail the same way again.
@@ -85,4 +92,21 @@ export async function chat({ apiKey, model, messages, maxTokens, effort, schema,
     throw new AbliteratorError(await errorMessage(response), response.status)
   }
   throw new AbliteratorError('retries exhausted', 0)
+}
+
+// GET /v1/models needs no key (https://abliterator.ai/docs/models). Returns the canonical ID that
+// answers to the tier's alias, or null when the list cannot be read: the caller already holds
+// the error that sent it here, and that one is the error worth reporting.
+export async function currentModel(tier, deps = {}) {
+  const { fetchImpl = fetch, baseUrl = BASE_URL } = deps
+  try {
+    const response = await fetchImpl(`${baseUrl}/models`, { signal: AbortSignal.timeout(MODELS_TIMEOUT_MS) })
+    if (!response.ok) return null
+    const body = await response.json()
+    const models = body && Array.isArray(body.data) ? body.data : []
+    const entry = models.find((model) => model && Array.isArray(model.aliases) && model.aliases.includes(ALIASES[tier]))
+    return entry && typeof entry.id === 'string' ? entry.id : null
+  } catch {
+    return null
+  }
 }

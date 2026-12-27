@@ -79,7 +79,7 @@ function setup(t, { packet = CLEAN_PACKET, scope = true, responses = [completion
     sleep: async () => {},
     scan: (text) => ({ hits: scanText(text) }),
     fetchImpl: async (url, init) => {
-      calls.push({ url, init, body: JSON.parse(init.body) })
+      calls.push({ url, init, body: init.body ? JSON.parse(init.body) : null })
       return queue.shift()
     },
   }
@@ -145,8 +145,10 @@ test('judge: a verdict the checklist does not support is flagged', async (t) => 
 })
 
 test('judge: a truncated or malformed reply is reported, not parsed into a verdict', async (t) => {
-  const cut = setup(t, { responses: [completion('{"restated_claim": "getNo', { finishReason: 'length' })] })
+  const cutReply = () => completion('{"restated_claim": "getNo', { finishReason: 'length' })
+  const cut = setup(t, { responses: [cutReply(), cutReply()] })
   assert.equal((await cut.judge()).status, 'cut_off')
+  assert.equal(cut.calls.length, 2, 'a cut-off reply is asked again once, not in a loop')
 
   const prose = setup(t, { responses: [completion('The finding looks real to me.')] })
   assert.equal((await prose.judge()).status, 'invalid_reply')
@@ -163,6 +165,36 @@ test('judge: an API error comes back as a result with the provider message', asy
   const result = await judge()
   assert.deepEqual([result.status, result.http_status, result.reason], ['error', 402, message])
   assert.equal(calls.length, 1, 'a 402 is not retried')
+})
+
+test('judge: a cut-off reply is asked again once with twice the budget, and both calls are charged', async (t) => {
+  const { calls, judge } = setup(t, { responses: [completion('', { finishReason: 'length' }), completion(JSON.stringify(VERDICT))] })
+  const result = await judge()
+  assert.equal(result.status, 'judged')
+  assert.deepEqual(calls.map((call) => call.body.max_tokens), [16_384, 32_768])
+  assert.equal(result.cost_usd, 0.0084)
+})
+
+test('judge: a retired model ID is replaced by the one the tier alias names now', async (t) => {
+  const gone = reply({ error: { message: 'Model "deepseek-v4.1-flash-abliterated" is not available on Abliterator.' } }, { status: 404 })
+  const list = reply({ data: [
+    { id: 'kimi-k9-pro-abliterated', aliases: ['kimi-abliterated'] },
+    { id: 'deepseek-v9-flash-abliterated', aliases: ['abliterator/deepseek-v9-flash-abliterated', 'deepseek-abliterated'] },
+  ] })
+  const { calls, judge } = setup(t, { responses: [gone, list, completion(JSON.stringify(VERDICT))] })
+  const result = await judge()
+  assert.equal(result.status, 'judged')
+  assert.match(calls[1].url, /\/v1\/models$/)
+  assert.equal(calls[1].init.headers, undefined, 'the model list is read without the key')
+  assert.equal(calls[2].body.model, 'deepseek-v9-flash-abliterated')
+})
+
+test('judge: a 404 the model list cannot explain is reported as it came', async (t) => {
+  const message = 'Model "deepseek-v4.1-flash-abliterated" is not available on Abliterator.'
+  const { calls, judge } = setup(t, { responses: [reply({ error: { message } }, { status: 404 }), reply({ data: [] })] })
+  const result = await judge()
+  assert.deepEqual([result.status, result.http_status, result.reason], ['error', 404, message])
+  assert.equal(calls.length, 2)
 })
 
 test('client: a rate limit is retried after the wait the server asks for', async () => {

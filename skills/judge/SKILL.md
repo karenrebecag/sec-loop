@@ -38,7 +38,8 @@ Use the first of these that is available, and say which one you used.
 1. **The `judge_finding` tool of this plugin** (`mcp__plugin_sec-loop_judge__judge_finding`). Pass the packet path and nothing else; it adds the judge prompt itself. It spends the user's Abliterator credit, under half a cent per call on the default tier for a packet of a few hundred lines: say so before the first call. Read `status` in the result:
    - `judged`: go to step 4. Report `model`, `cost_usd`, and every entry of `consistency_warnings`.
    - `refused`: nothing was sent. Fix what `reason` names (`secret_hits` and `opinion_lines` give the packet lines) and call again. If the reason is that no key is configured, tell the user and go to option 2.
-   - `cut_off` or `invalid_reply`: call once more. If it happens again, ask the user before using `tier: "pro"`, which costs about 30 times more.
+   - `cut_off`: the tool already asked again with twice the output budget, and `cost_usd` covers both calls. Do not call again with the same packet: cut it down to the code on the path, list what you removed under "Not included", scan it and send it once.
+   - `invalid_reply`: call once more. If it happens again, ask the user before using `tier: "pro"`, which costs about 30 times more.
    - `error`: report it and go to option 2.
 2. **Another model family the user has set up**, for example the Abliterator plugin (`mcp__plugin_abliterator_abliterator__chat`). Read `${CLAUDE_SKILL_DIR}/references/judge-prompt.md` and send it with the packet appended. Name the model before sending and report the cost it returns.
 3. **The `sec-loop:blind-judge` agent.** It gets the packet path and nothing else. It runs on the same model family as this session, so say plainly that the opinion is blind but not from an independent model.
