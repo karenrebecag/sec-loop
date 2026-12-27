@@ -1,7 +1,7 @@
 import { readFileSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { AbliteratorError, MODELS, chat } from './abliterator.mjs'
+import { AbliteratorError, MODELS, chat, currentModel } from './abliterator.mjs'
 import { MAX_PACKET_BYTES, PACKET_DIR, isPacketPath, opinionLines } from './packet.mjs'
 import { resolveInside } from './paths.mjs'
 import { scanForSecrets } from './scan.mjs'
@@ -16,6 +16,15 @@ const PROMPT_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 's
 const TIERS = {
   flash: { model: MODELS.flash, maxTokens: 16_384, effort: 'high' },
   pro: { model: MODELS.pro, maxTokens: 16_384, effort: 'high' },
+}
+
+// A reply cut at max_tokens is cut again by the same request; their docs say to raise the budget
+// (https://abliterator.ai/docs/chat-completions). One larger attempt, never a loop.
+const CUT_OFF_BUDGET_FACTOR = 2
+
+// A total with an unknown part is unknown: a partial sum would read as the whole charge.
+function totalCost(first, second) {
+  return first === null || second === null ? null : first + second
 }
 
 function refused(reason, extra = {}) {
@@ -54,25 +63,36 @@ export async function judgePacket({ root, packetPath, tier = 'flash', apiKey, de
     return refused('the packet states an opinion about the finding; the judge must not see one', { opinion_lines: opinions })
   }
 
+  const messages = [{ role: 'user', content: `${readFileSync(PROMPT_FILE, 'utf8')}\n${packet}` }]
+  const ask = (model, maxTokens) => chat({ apiKey, model, maxTokens, effort: settings.effort, schema: VERDICT_SCHEMA, messages, deps })
+
   let reply
+  let costUsd
   try {
-    reply = await chat({
-      apiKey,
-      model: settings.model,
-      maxTokens: settings.maxTokens,
-      effort: settings.effort,
-      schema: VERDICT_SCHEMA,
-      messages: [{ role: 'user', content: `${readFileSync(PROMPT_FILE, 'utf8')}\n${packet}` }],
-      deps,
-    })
+    let model = settings.model
+    try {
+      reply = await ask(model, settings.maxTokens)
+    } catch (error) {
+      // 404 is how a retired model ID is answered, before anything is billed
+      // (https://abliterator.ai/docs/errors), so the tier is looked up once instead of failing.
+      const current = error instanceof AbliteratorError && error.status === 404 ? await currentModel(tier, deps) : null
+      if (!current || current === model) throw error
+      model = current
+      reply = await ask(model, settings.maxTokens)
+    }
+    costUsd = reply.costUsd
+    if (reply.finishReason === 'length') {
+      reply = await ask(model, settings.maxTokens * CUT_OFF_BUDGET_FACTOR)
+      costUsd = totalCost(costUsd, reply.costUsd)
+    }
   } catch (error) {
     if (error instanceof AbliteratorError) return { status: 'error', reason: error.message, http_status: error.status }
     throw error
   }
 
-  const base = { model: reply.model, cost_usd: reply.costUsd }
+  const base = { model: reply.model, cost_usd: costUsd }
   if (reply.finishReason === 'length') {
-    return { status: 'cut_off', reason: 'the reply hit the output limit before it finished', ...base }
+    return { status: 'cut_off', reason: 'the reply hit the output limit twice, the second time with twice the budget', ...base }
   }
   let parsed
   try {
