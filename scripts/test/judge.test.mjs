@@ -68,7 +68,7 @@ function setup(t, { packet = CLEAN_PACKET, scope = true, responses = [completion
   if (scope) {
     writeFileSync(
       join(root, '.sec-loop/scope.json'),
-      JSON.stringify({ authorized_by: 'owner', targets: ['local:./'], expires: new Date(NOW + 86_400_000).toISOString() }),
+      JSON.stringify({ version: 2, authorized_by: 'owner', authorized_at: '2027-01-01', expires: new Date(NOW + 86_400_000).toISOString(), targets: ['local:./'], out_of_scope: ['local:./.env'], deny_defaults: { cloud_metadata: true, sensitive_tlds: true }, rules: ['local code and tests only'] }),
     )
   }
   writeFileSync(join(root, PACKET), packet)

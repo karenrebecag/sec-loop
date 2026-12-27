@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The authorization file is `scope.json` v2, read by a single fail-closed loader (`loadScope`/`matchTarget`) shared across the loop. Anything missing, unreadable, malformed, mistyped, or expired denies, a v1 file is refused rather than read as an allow, and the loader reads only `scope.json`, never a candidate draft. A denial is either forbidden (an explicit `out_of_scope` entry, a cloud-metadata endpoint, or a sensitive TLD) or not-yet-authorized, which the loop may escalate to the owner; a target may be a typed `local`, `host`, `ip`, `cidr`, `domain-glob` or `url`, and each redirect hop is checked on its own. `expires` must carry an explicit timezone offset.
 - The repository is its own marketplace (`.claude-plugin/marketplace.json`), so it installs with one command once it has a remote.
 - The loop, plan reference and test agent say what a full run on a TypeScript project had to guess: lock every test a check runs, use the project's test runner, write a variant check even when the hunt confirms none, and expect `undefined` for the marker outside `validate`. The judge skill states the measured cost.
 - New eval case `judge-reply-reported`, with a mock of `judge_finding` built from the real tool schema, so the suite covers the path where the judge tool answers.

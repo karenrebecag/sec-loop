@@ -16,7 +16,7 @@ const META = {
 function project() {
   const root = mkdtempSync(join(tmpdir(), 'sec-loop-mcp-'))
   mkdirSync(join(root, '.sec-loop', 'packets'), { recursive: true })
-  writeFileSync(join(root, '.sec-loop', 'scope.json'), JSON.stringify({ authorized_by: 'owner', targets: ['src/'], expires: '2999-01-01' }))
+  writeFileSync(join(root, '.sec-loop', 'scope.json'), JSON.stringify({ version: 2, authorized_by: 'owner', authorized_at: '2027-01-01', expires: '2999-01-01T00:00:00Z', targets: ['local:./'], out_of_scope: ['local:./.env'], deny_defaults: { cloud_metadata: true, sensitive_tlds: true }, rules: ['local code and tests only'] }))
   const token = ['ghp', 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8'].join('_')
   writeFileSync(join(root, '.sec-loop', 'packets', 'F-1.md'), `## Claim\nThe token is logged.\n\n## Code\nconst token = "${token}"\n`)
   return root

@@ -5,7 +5,7 @@ import { judgePacket } from './lib/judge.mjs'
 import { lockTest } from './lib/lock.mjs'
 import { resolveInside } from './lib/paths.mjs'
 import { scanFiles } from './lib/scan.mjs'
-import { evaluateScope, readScope } from './lib/scope.mjs'
+import { loadScope } from './lib/scope.mjs'
 import { EXIT } from './lib/assess.mjs'
 import { PlanError } from './lib/plan.mjs'
 import { runPlan, scaffoldPlan } from './lib/validate.mjs'
@@ -55,7 +55,7 @@ function fail(message, code = 2) {
 }
 
 function commandScope(root) {
-  const result = evaluateScope(readScope(root), Date.now())
+  const result = loadScope(root, Date.now())
   process.stdout.write(result.ok ? 'SCOPE: VALID\n' : `SCOPE: INVALID (${result.reason})\n`)
   process.exit(result.ok ? 0 : 1)
 }

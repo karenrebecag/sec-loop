@@ -7,34 +7,12 @@ import { decide } from '../guard.mjs'
 import { lockState, lockTest } from '../lib/lock.mjs'
 import { resolveInside } from '../lib/paths.mjs'
 import { scanText } from '../lib/scan.mjs'
-import { evaluateScope } from '../lib/scope.mjs'
 
 function tempDir(t) {
   const dir = mkdtempSync(join(tmpdir(), 'sec-loop-test-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   return dir
 }
-
-const DAY = 24 * 60 * 60 * 1000
-const NOW = Date.parse('2027-01-10T00:00:00Z')
-const validScope = { authorized_by: 'owner', targets: ['local:./'], expires: new Date(NOW + DAY).toISOString() }
-
-test('scope: a complete, unexpired authorization is valid', () => {
-  assert.equal(evaluateScope(validScope, NOW).ok, true)
-})
-
-test('scope: a missing file, no owner, no targets or no expiry is not an authorization', () => {
-  assert.equal(evaluateScope(null, NOW).ok, false)
-  assert.equal(evaluateScope({ ...validScope, authorized_by: ' ' }, NOW).ok, false)
-  assert.equal(evaluateScope({ ...validScope, targets: [] }, NOW).ok, false)
-  assert.equal(evaluateScope({ ...validScope, expires: undefined }, NOW).ok, false)
-})
-
-test('scope: an expired authorization is rejected', () => {
-  const result = evaluateScope({ ...validScope, expires: new Date(NOW - DAY).toISOString() }, NOW)
-  assert.equal(result.ok, false)
-  assert.match(result.reason, /expired/)
-})
 
 test('scan: reports the rule and line of a secret, never its text', () => {
   // Built at runtime so this file holds no string that looks like a real credential.
