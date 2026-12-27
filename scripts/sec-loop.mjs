@@ -16,6 +16,7 @@ import { BindingError, FINDINGS_DIR, bindingId, checkVerification, computeBindin
 import { OracleError, runOracle } from './lib/oracle.mjs'
 import { detectActor, escalationStatus, requestEscalation, resolveEscalation } from './lib/escalation.mjs'
 import { DEFAULT_LIMITS, recordStep } from './lib/orchestrator-state.mjs'
+import { findRoot } from './lib/root.mjs'
 
 const USAGE = `Usage: sec-loop.mjs <command>
 
@@ -315,7 +316,8 @@ function commandStep(root, args) {
 }
 
 const [command, ...rest] = process.argv.slice(2)
-const root = process.cwd()
+// Run from anywhere inside the target: the root is the repository, not the current directory.
+const root = findRoot(process.cwd())?.root ?? process.cwd()
 
 if (command === 'scope' && rest[0] === 'import') commandScopeImport(root, rest.slice(1))
 else if (command === 'scope') commandScope(root)

@@ -55,15 +55,26 @@ test('lock: an edited test no longer matches its lock', (t) => {
 
 test('guard: asks before edits to the scope, the lock and a locked test, and nothing else', (t) => {
   const root = tempDir(t)
-  assert.equal(decide(root, join(root, '.sec-loop/scope.json')), null, 'inactive without a .sec-loop directory')
+  // A directory that is neither a repository nor a target has nothing to protect.
+  assert.equal(decide(join(root, '.sec-loop/scope.json')), null, 'inactive outside a repository')
 
   mkdirSync(join(root, 'test'))
   const abs = join(root, 'test/idor.test.mjs')
   writeFileSync(abs, 'x\n')
   lockTest(root, 'test/idor.test.mjs', abs)
 
-  assert.match(decide(root, join(root, '.sec-loop/scope.json')), /authorization/)
-  assert.match(decide(root, join(root, '.sec-loop/lock.json')), /hashes/)
-  assert.match(decide(root, abs), /locked/)
-  assert.equal(decide(root, join(root, 'src/notes.mjs')), null)
+  assert.match(decide(join(root, '.sec-loop/scope.json')), /authorization/)
+  assert.match(decide(join(root, '.sec-loop/lock.json')), /hashes/)
+  assert.match(decide(abs), /locked/)
+  assert.equal(decide(join(root, 'src/notes.mjs')), null)
+})
+
+test('guard: protects the first scope.json at a repo root before .sec-loop exists', (t) => {
+  const root = tempDir(t)
+  mkdirSync(join(root, '.git'))
+  // No .sec-loop yet: the owner's first authorization still cannot be written by the loop itself.
+  assert.match(decide(join(root, '.sec-loop/scope.json')), /authorization/)
+  // The lock and arbitrary files are not protected until a real .sec-loop state exists.
+  assert.equal(decide(join(root, '.sec-loop/lock.json')), null)
+  assert.equal(decide(join(root, 'src/notes.mjs')), null)
 })

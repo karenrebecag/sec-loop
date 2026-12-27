@@ -19,23 +19,36 @@
 //  - Hook input that cannot be parsed is denied. Claude Code always sends valid JSON, so this
 //    never fires on a real call, and an unreadable call can no longer slip past unchecked.
 
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
-import { isAbsolute, join, relative, sep } from 'node:path'
+import { readFileSync, realpathSync } from 'node:fs'
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { LOCK_FILE, STATE_DIR, readLock } from './lib/lock.mjs'
+import { LOCK_FILE, readLock } from './lib/lock.mjs'
+import { findRoot } from './lib/root.mjs'
 import { SCOPE_FILE } from './lib/scope.mjs'
 import { actionDecision } from './lib/action-guard.mjs'
 import { egressDecision } from './lib/egress-guard.mjs'
 import { scopeWriteDecision } from './lib/scope-guard.mjs'
 import { stateWriteDecision } from './lib/state-guard.mjs'
 
-export function decide(root, filePath) {
+// `cwd` is not the repository root, so the root is found from the file being edited, not from
+// where the session happens to run. The scope file is protected even before `.sec-loop` exists
+// (hasState false), so the owner's first authorization cannot be written by the loop itself.
+function fileRoot(filePath) {
   if (typeof filePath !== 'string' || filePath === '') return null
-  if (!existsSync(join(root, STATE_DIR))) return null
-  const rel = relative(root, isAbsolute(filePath) ? filePath : join(root, filePath)).split(sep).join('/')
+  const abs = isAbsolute(filePath) ? filePath : resolve(filePath)
+  const found = findRoot(dirname(abs))
+  return found ? { ...found, abs } : null
+}
+
+export function decide(filePath) {
+  const found = fileRoot(filePath)
+  if (!found) return null
+  const { root, hasState, abs } = found
+  const rel = relative(root, abs).split(sep).join('/')
   if (rel === SCOPE_FILE) {
     return 'This is the sec-loop authorization file. Only the owner of the code decides what is in scope.'
   }
+  if (!hasState) return null
   if (rel === LOCK_FILE) {
     return 'This file holds the hashes of locked regression tests. Change it with `sec-loop.mjs lock`, after a new red run.'
   }
@@ -55,9 +68,11 @@ function emit(permissionDecision, permissionDecisionReason) {
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason } }))
 }
 
-// The session can `cd` below the project, so the project directory is checked as well as cwd.
+// The session can `cd` below the project or run above it, so the project directory and the
+// repository of the file being written are checked as well as cwd.
 function scopeRoots(input) {
-  return [...new Set([process.env.CLAUDE_PROJECT_DIR, input.cwd, process.cwd()].filter((dir) => typeof dir === 'string' && dir !== ''))]
+  const edited = fileRoot(input.tool_input && input.tool_input.file_path)
+  return [...new Set([process.env.CLAUDE_PROJECT_DIR, input.cwd, process.cwd(), edited && edited.root].filter((dir) => typeof dir === 'string' && dir !== ''))]
 }
 
 // One directory spelled two ways (/tmp and /private/tmp) is one run: counted once per call.
@@ -113,7 +128,7 @@ function main() {
     emit(decisionFor(input.permission_mode), unlisted.reason)
     return
   }
-  const reason = decide(input.cwd || process.cwd(), input.tool_input && input.tool_input.file_path)
+  const reason = decide(input.tool_input && input.tool_input.file_path)
   if (!reason) process.exit(0)
   const decision = decisionFor(input.permission_mode)
   emit(decision, decision === 'deny' ? `${reason} Ask the owner to make this change.` : reason)
