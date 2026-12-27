@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // PreToolUse hook on Write, Edit and Bash. The session that runs the loop must not be able to
 // authorize itself or quietly weaken the evidence. A write to the scope file is denied in every
-// permission mode: the agent drafts a candidate and the owner imports it out of band. Edits to
-// the lock file and to any locked test stop at a prompt the owner answers.
+// permission mode: the agent drafts a candidate and the owner imports it out of band. So is a
+// write to the escalation tokens or the step chain, and a `resume` run by the session: the
+// owner's confirmation is not something the session can produce. Edits to the lock file and to
+// any locked test stop at a prompt the owner answers.
 //
 // Known limits, stated so nobody mistakes this for a sandbox:
 //  - Where a person can answer, it asks, so the owner can approve a legitimate change. In
@@ -20,6 +22,7 @@ import { fileURLToPath } from 'node:url'
 import { LOCK_FILE, STATE_DIR, readLock } from './lib/lock.mjs'
 import { SCOPE_FILE } from './lib/scope.mjs'
 import { scopeWriteDecision } from './lib/scope-guard.mjs'
+import { stateWriteDecision } from './lib/state-guard.mjs'
 
 export function decide(root, filePath) {
   if (typeof filePath !== 'string' || filePath === '') return null
@@ -63,11 +66,11 @@ function main() {
     emit('deny', 'sec-loop could not read this tool call, so it cannot tell whether it touches a protected file. Retry the call.')
     return
   }
-  const scopeWrite = scopeRoots(input)
-    .map((root) => scopeWriteDecision({ toolName: input.tool_name, toolInput: input.tool_input, root }))
+  const ownerOnly = scopeRoots(input)
+    .flatMap((root) => [scopeWriteDecision, stateWriteDecision].map((decision) => decision({ toolName: input.tool_name, toolInput: input.tool_input, root })))
     .find((decision) => decision.deny)
-  if (scopeWrite) {
-    emit('deny', scopeWrite.reason)
+  if (ownerOnly) {
+    emit('deny', ownerOnly.reason)
     return
   }
   const reason = decide(input.cwd || process.cwd(), input.tool_input && input.tool_input.file_path)

@@ -5,7 +5,7 @@ import { judgePacket } from './lib/judge.mjs'
 import { lockTest } from './lib/lock.mjs'
 import { resolveInside } from './lib/paths.mjs'
 import { scanFiles } from './lib/scan.mjs'
-import { SCOPE_FILE, loadScope } from './lib/scope.mjs'
+import { SCOPE_FILE, loadScope, matchTarget } from './lib/scope.mjs'
 import { CANDIDATE_FILE, importScope, scopeBindingDecision } from './lib/scope-guard.mjs'
 import { EXIT } from './lib/assess.mjs'
 import { PlanError } from './lib/plan.mjs'
@@ -14,6 +14,8 @@ import { runAblation } from './lib/ablate.mjs'
 import { HuntError, runHunt } from './lib/hunt.mjs'
 import { BindingError, FINDINGS_DIR, bindingId, checkVerification, computeBinding, missingParts, sealBinding, verdictBindingDecision } from './lib/verification.mjs'
 import { OracleError, runOracle } from './lib/oracle.mjs'
+import { detectActor, escalationStatus, requestEscalation, resolveEscalation } from './lib/escalation.mjs'
+import { DEFAULT_LIMITS, recordStep } from './lib/orchestrator-state.mjs'
 
 const USAGE = `Usage: sec-loop.mjs <command>
 
@@ -65,8 +67,30 @@ const USAGE = `Usage: sec-loop.mjs <command>
   judge <packet> [--pro]      send an evidence packet to the judge model, after the scope,
                               secret and opinion checks (prints one JSON object;
                               exit 0 judged, 1 otherwise; key from SEC_LOOP_ABLITERATOR_KEY)
+  target <candidate>          decide one path, host, address or URL against the sealed scope
+                              (exit 0 IN_SCOPE, 10 ESCALATE: not listed, ask the owner;
+                              1 FORBIDDEN or no valid scope: never ask)
+  escalate --action <a> --target <t> --reason <r>
+                              ask the owner for a decision the scope does not cover: records
+                              a pending request under .sec-loop/escalations, notifies the
+                              owner, and pauses the run. A target the scope forbids is
+                              refused, never escalated (exit 75 paused, 1 refused)
+  resume <id> [--code <code>] owner only, from a terminal outside the agent session: confirm
+                              one pending request, once, with the code from the notification.
+                              Refused when the scope changed since the request, when it
+                              expired, or when the requester tries to confirm its own
+                              request (exit 0 resumed, 1 refused)
+  escalation <id>             read a request's state (exit 0 APPROVED and the scope is still
+                              the one it was confirmed under, 75 PENDING, 1 otherwise)
+  step --kind <k> --ref <r> [--depth <n>]
+                              record one step of an orchestrated run in the hash-chained log
+                              and check the breakers (exit 0 recorded, 1 stop: a limit was
+                              reached or the log was changed)
 
 Run from the repository root.`
+
+// EX_TEMPFAIL: nothing failed, the run waits for the owner.
+const PAUSED = 75
 
 function fail(message, code = 2) {
   process.stderr.write(`sec-loop: ${message}\n`)
@@ -241,6 +265,55 @@ async function commandAblate(root, args) {
   }
 }
 
+function commandTarget(root, candidate) {
+  if (!candidate) fail('target needs a path, host, address or URL')
+  const loaded = loadScope(root, Date.now())
+  const sealed = loaded.ok ? scopeBindingDecision(root) : loaded
+  const match = sealed.ok ? matchTarget(loaded, candidate) : { ok: false, escalatable: false, reason: `no valid scope: ${sealed.reason}` }
+  process.stdout.write(match.ok ? 'TARGET: IN_SCOPE\n' : `TARGET: ${match.escalatable ? 'ESCALATE' : 'FORBIDDEN'} (${match.reason})\n`)
+  process.exit(match.ok ? EXIT.clean : match.escalatable ? EXIT.incomplete : EXIT.findings)
+}
+
+function commandEscalate(root, args) {
+  const { action, target, reason } = parseOptions(args, ['--action', '--target', '--reason'])
+  const result = requestEscalation(root, { action, target, reason, actor: detectActor(), nowMs: Date.now() })
+  if (!result.ok) {
+    process.stdout.write(`ESCALATION REFUSED (${result.code}: ${result.reason})\n`)
+    process.exit(1)
+  }
+  const short = result.id.slice(0, 12)
+  const notice = result.code === 'ALREADY_PENDING' ? 'already asked, not notified again' : result.notified ? 'notified, with the confirmation code' : 'NOT notified (no notification channel here): tell them the id'
+  process.stdout.write(`ESCALATED ${result.id}\npending ${result.path}\nowner ${notice}\nPAUSED: stop here. The owner confirms from their own terminal with \`sec-loop.mjs resume ${short}${result.notified ? ' --code <code from the notification>' : ''}\`; then \`sec-loop.mjs escalation ${short}\` reads APPROVED.\n`)
+  process.exit(PAUSED)
+}
+
+function commandResume(root, args) {
+  const options = parseOptions(args, ['--code'])
+  if (!options._[0]) fail('resume needs the id of an escalation')
+  const result = resolveEscalation(root, options._[0], { actor: detectActor(), nowMs: Date.now(), code: options.code })
+  process.stdout.write(result.ok ? `RESUMED ${result.id}\n${result.action} on ${result.target}: confirmed once\n` : `RESUME REFUSED (${result.code}: ${result.reason})\n`)
+  process.exit(result.ok ? 0 : 1)
+}
+
+function commandEscalation(root, id) {
+  if (!id) fail('escalation needs the id of an escalation')
+  const result = escalationStatus(root, id, Date.now())
+  const about = result.action ? ` ${result.action} on ${result.target}` : ''
+  process.stdout.write(`ESCALATION ${result.code}${about}${result.reason ? ` (${result.reason})` : ''}\n`)
+  process.exit(result.ok ? 0 : result.code === 'PENDING' ? PAUSED : 1)
+}
+
+function commandStep(root, args) {
+  const options = parseOptions(args, ['--kind', '--ref', '--depth'])
+  const depth = options.depth === undefined ? 0 : Number(options.depth)
+  const result = recordStep(root, { kind: options.kind, ref: options.ref, depth, at: new Date().toISOString() })
+  if (!result.ok) {
+    process.stdout.write(`ORCHESTRATOR: STOP (${result.code}: ${result.reason})\n`)
+    process.exit(1)
+  }
+  process.stdout.write(`STEP ${result.state.step_count}/${DEFAULT_LIMITS.maxSteps} depth ${result.state.max_depth}/${DEFAULT_LIMITS.maxDepth} head=${result.state.head.slice(0, 12)}\n`)
+}
+
 const [command, ...rest] = process.argv.slice(2)
 const root = process.cwd()
 
@@ -255,6 +328,11 @@ else if (command === 'hunt') commandHunt(root, rest[0])
 else if (command === 'plan') commandPlan(root, rest)
 else if (command === 'validate') await commandValidate(root, rest)
 else if (command === 'ablate') await commandAblate(root, rest)
+else if (command === 'target') commandTarget(root, rest[0])
+else if (command === 'escalate') commandEscalate(root, rest)
+else if (command === 'resume') commandResume(root, rest)
+else if (command === 'escalation') commandEscalation(root, rest[0])
+else if (command === 'step') commandStep(root, rest)
 else if (command === 'judge') {
   const packetPath = rest.find((arg) => arg !== '--pro')
   if (!packetPath) fail('judge needs a packet path')
