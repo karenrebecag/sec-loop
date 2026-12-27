@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { DEFAULT_TTL_MS, ESCALATIONS_DIR, detectActor, escalationStatus, notifyOwner, pendingEscalations, requestEscalation, resolveEscalation } from '../lib/escalation.mjs'
+import { APPROVAL_TTL_MS, DEFAULT_TTL_MS, ESCALATIONS_DIR, approvedTargets, detectActor, escalationStatus, notifyOwner, pendingEscalations, requestEscalation, resolveEscalation } from '../lib/escalation.mjs'
 import { DEFAULT_LIMITS, STATE_FILE, appendStep, checkBreakers, emptyState, loadState, recordStep, runDecision, verifyChain } from '../lib/orchestrator-state.mjs'
 import { SCOPE_FILE } from '../lib/scope.mjs'
 import { CANDIDATE_FILE, HASH_FILE, importScope } from '../lib/scope-guard.mjs'
@@ -99,6 +99,36 @@ test('RB-escalation-scope-bound: an approval stops counting when the scope chang
   assert.equal(confirm(root, asked).code, 'OK')
   seal(root, ['local:./src'])
   assert.equal(escalationStatus(root, asked.id, NOW + 2000).code, 'STALE')
+})
+
+test('RB-escalation-approval-window: an approval counts for a bounded time after the owner confirmed, then reads EXPIRED', (t) => {
+  const root = project(t)
+  const asked = ask(root)
+  assert.equal(confirm(root, asked).code, 'OK')
+  const confirmedAt = NOW + 1000
+  assert.equal(escalationStatus(root, asked.id, confirmedAt + APPROVAL_TTL_MS).code, 'APPROVED')
+  assert.deepEqual([escalationStatus(root, asked.id, confirmedAt + APPROVAL_TTL_MS + 1).ok, escalationStatus(root, asked.id, confirmedAt + APPROVAL_TTL_MS + 1).code], [false, 'EXPIRED'])
+  assert.equal(escalationStatus(root, asked.id, confirmedAt + 5001, { approvalTtlMs: 5000 }).code, 'EXPIRED')
+  assert.equal(escalationStatus(root, asked.id, confirmedAt + 5000, { approvalTtlMs: Number.NaN }).code, 'EXPIRED')
+  // The receipt carries the instant: one that disagrees with the token is not a confirmation.
+  const receipt = join(root, ESCALATIONS_DIR, `${asked.id}.used`)
+  writeFileSync(receipt, JSON.stringify({ ...JSON.parse(readFileSync(receipt, 'utf8')), resolved_at: new Date(confirmedAt + APPROVAL_TTL_MS).toISOString() }))
+  assert.equal(escalationStatus(root, asked.id, confirmedAt + APPROVAL_TTL_MS + 1).code, 'TAMPERED')
+})
+
+test('RB-escalation-approved-targets: only a confirmed, unexpired request for a target the scope does not list is an approved target', (t) => {
+  const root = project(t)
+  assert.deepEqual(approvedTargets(root, NOW), [])
+  const asked = ask(root)
+  ask(root, { target: 'other.example.test' })
+  const fix = ask(root, { action: 'apply-fix', target: './src/app.js' })
+  assert.deepEqual(approvedTargets(root, NOW + 2000), [])
+  assert.equal(confirm(root, asked).code, 'OK')
+  assert.equal(confirm(root, fix).code, 'OK')
+  assert.deepEqual(approvedTargets(root, NOW + 2000), [UNLISTED])
+  assert.deepEqual(approvedTargets(root, NOW + 1000 + APPROVAL_TTL_MS + 1), [])
+  assert.deepEqual(approvedTargets(root, NOW + 7000, { approvalTtlMs: 5000 }), [])
+  assert.deepEqual(approvedTargets(join(root, 'missing'), NOW), [])
 })
 
 test('RB-escalation-creation-only: a token is never overwritten, and asking twice does not ask the owner twice', (t) => {

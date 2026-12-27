@@ -1,5 +1,6 @@
 import { lstatSync } from 'node:fs'
 import { basename, join } from 'node:path'
+import { approvedTargets } from './escalation.mjs'
 import { SCOPE_FILE, loadScope, matchTarget } from './scope.mjs'
 import { scopeBindingDecision } from './scope-guard.mjs'
 import { ownCliCall, readCommand } from './shell-words.mjs'
@@ -185,24 +186,48 @@ function addresses(candidate) {
 const FORBIDDEN_TAIL = 'This is refused in every permission mode. Leave that target alone and do not look for another way to reach it.'
 const escalateTail = (candidate) => `Do not proceed and do not reach it another way: ask the owner with \`sec-loop.mjs escalate --action <action> --target ${candidate} --reason "<why>"\` and stop until they have confirmed.`
 
-function verdictFor(loaded, sealed, { tool, candidate }) {
+// A request names one host, one address or one URL: a block or a wildcard is refused when it is
+// asked for, so no approval is ever read as one.
+const APPROVABLE_TYPES = ['host', 'ip', 'url']
+
+// Whether an approval the owner confirmed opens this candidate. The comparison is matchTarget's
+// own: the real scope decision with its targets replaced by the one approved target, so the
+// exclusions and the deny defaults still decide first and an approval can only stand in for a
+// missing entry. The tokens are read on the first unlisted candidate, not before.
+function approvalCheck(loaded, root, nowMs) {
+  let decisions
+  return (candidate) => {
+    decisions ??= approvedTargets(root, nowMs).flatMap((target) =>
+      APPROVABLE_TYPES.map((type) => ({ ...loaded, scope: { ...loaded.scope, targets: [{ target, type }] } }))
+        // Kept only when the entry opens the very target the owner read and confirmed.
+        .filter((decision) => matchTarget(decision, target).ok === true),
+    )
+    return decisions.some((decision) => matchTarget(decision, candidate).ok === true)
+  }
+}
+
+function verdictFor(loaded, sealed, isApproved, { tool, candidate }) {
   // A variable or a substitution in the host's place is a host this gate cannot read.
   if (/[$`]/.test(candidate)) {
     return { level: 'forbidden', reason: `sec-loop cannot check \`${candidate}\` (${tool}) against the scope: it is not written out. Write the host or URL literally. ${FORBIDDEN_TAIL}` }
   }
   if (!sealed.ok) return { level: 'forbidden', reason: `sec-loop: there is no valid scope (${sealed.reason}), so ${candidate} cannot be reached. ${FORBIDDEN_TAIL}` }
-  const refused = addresses(candidate)
-    .map((address) => matchTarget(loaded, address))
-    .find((match) => !match.ok)
-  if (!refused) return { level: 'allowed', reason: '' }
-  return refused.escalatable ? { level: 'unauthorized', reason: `sec-loop: ${refused.reason}. ${escalateTail(candidate)}` } : { level: 'forbidden', reason: `sec-loop: ${refused.reason}. ${FORBIDDEN_TAIL}` }
+  const refusals = addresses(candidate)
+    .map((address) => ({ address, match: matchTarget(loaded, address) }))
+    .filter(({ match }) => !match.ok)
+  // What the scope forbids is settled before any approval is looked at.
+  const forbidden = refusals.find(({ match }) => match.escalatable !== true)
+  if (forbidden) return { level: 'forbidden', reason: `sec-loop: ${forbidden.match.reason}. ${FORBIDDEN_TAIL}` }
+  const unlisted = refusals.find(({ address }) => !isApproved(address))
+  return unlisted ? { level: 'unauthorized', reason: `sec-loop: ${unlisted.match.reason}. ${escalateTail(candidate)}` } : { level: 'allowed', reason: '' }
 }
 
 const allow = { deny: false, ask: false, reason: '' }
 
 // { deny, ask, reason }. `deny` is a target the scope forbids (excluded, cloud metadata, a
 // sensitive domain, or not checkable) and holds in every permission mode. `ask` is a target
-// nobody listed yet: the hook asks where a person answers and denies where nobody does.
+// nobody listed yet: the hook asks where a person answers and denies where nobody does, unless
+// the owner confirmed an escalation for it under this scope and the approval window is open.
 export function egressDecision({ toolName, toolInput, root, nowMs } = {}) {
   try {
     if (toolName !== 'Bash' || typeof root !== 'string' || root === '') return allow
@@ -216,7 +241,8 @@ export function egressDecision({ toolName, toolInput, root, nowMs } = {}) {
     if (targets.length === 0) return allow
     const loaded = loadScope(root, nowMs)
     const sealed = loaded.ok ? scopeBindingDecision(root) : loaded
-    const verdicts = targets.map((target) => verdictFor(loaded, sealed, target))
+    const isApproved = approvalCheck(loaded, root, nowMs)
+    const verdicts = targets.map((target) => verdictFor(loaded, sealed, isApproved, target))
     const forbidden = verdicts.find((verdict) => verdict.level === 'forbidden')
     if (forbidden) return { deny: true, ask: false, reason: forbidden.reason }
     const unauthorized = verdicts.find((verdict) => verdict.level === 'unauthorized')

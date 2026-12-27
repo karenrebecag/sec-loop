@@ -21,6 +21,13 @@ export const ESCALATIONS_DIR = `${STATE_DIR}/escalations`
 // offline within the hour (scrypt, 40 bits).
 export const DEFAULT_TTL_MS = 60 * 60 * 1000
 
+// How long a confirmation keeps counting, from the moment the owner gave it. The confirmation
+// itself is single-use; what it authorizes is a piece of work (a probe is many packets and many
+// commands), so it is bounded in time instead of spent by the first call, and never open-ended:
+// past the window the owner is asked again. Thirty minutes is the inactivity bound NIST SP
+// 800-63B sets before a session at AAL2 must reauthenticate, and half the life of a request.
+export const APPROVAL_TTL_MS = 30 * 60 * 1000
+
 const TOKEN_FILE = /^[0-9a-f]{64}\.json$/
 const MIN_PREFIX = 12
 // No 0/O or 1/I: the owner reads the code off a notification and types it.
@@ -216,9 +223,22 @@ export function resolveEscalation(root, idOrPrefix, { actor, nowMs, code } = {})
   }
 }
 
+// When the owner confirmed, read from both halves of the confirmation. null unless the receipt
+// is this token's and the two agree on the instant.
+function confirmedAt(id, token, receiptBytes) {
+  try {
+    const receipt = JSON.parse(receiptBytes.toString('utf8'))
+    if (receipt?.id !== id || typeof receipt.resolved_at !== 'string' || receipt.resolved_at !== token.resolved_at) return null
+    const at = Date.parse(receipt.resolved_at)
+    return Number.isFinite(at) ? at : null
+  } catch {
+    return null
+  }
+}
+
 // What the session reads before it continues: APPROVED only while the scope is still the one
-// the owner confirmed under.
-export function escalationStatus(root, idOrPrefix, nowMs) {
+// the owner confirmed under, and only inside the approval window.
+export function escalationStatus(root, idOrPrefix, nowMs, { approvalTtlMs = APPROVAL_TTL_MS } = {}) {
   try {
     const found = findToken(root, idOrPrefix)
     if (found.problem) return refused('NOT_FOUND', found.problem)
@@ -232,11 +252,38 @@ export function escalationStatus(root, idOrPrefix, nowMs) {
     }
     // Both halves of a confirmation must be there: the receipt alone, or the status alone, is a
     // half-written or hand-edited one.
-    if (token.status !== 'used' || !receipt.bytes) return { ...refused('TAMPERED', 'the token and its receipt disagree; it authorizes nothing'), ...about }
+    const resolvedAt = token.status === 'used' && receipt.bytes ? confirmedAt(id, token, receipt.bytes) : null
+    if (resolvedAt === null) return { ...refused('TAMPERED', 'the token and its receipt disagree; it authorizes nothing'), ...about }
     const scope = sealedScope(root, nowMs)
     if (scope.problem || scope.sha256 !== token.scope_sha256) return { ...refused('STALE', 'the scope changed since the owner confirmed this'), ...about }
+    // Written so that a time that is not a number, or a confirmation dated ahead of the clock,
+    // falls outside the window.
+    const age = nowMs - resolvedAt
+    if (!(age >= 0 && age <= approvalTtlMs)) return { ...refused('EXPIRED', `the owner confirmed this at ${token.resolved_at} and a confirmation counts for ${Math.round(approvalTtlMs / 60000)} minutes; escalate again if it is still needed`), ...about }
     return { ok: true, code: 'APPROVED', reason: '', ...about }
   } catch (error) {
     return refused('STATUS_ERROR', `the escalation could not be read (${errorName(error)})`)
+  }
+}
+
+// The targets an approval opens right now: those of the tokens `escalationStatus` rates APPROVED
+// whose target the current scope still reads as "not listed". A token naming something the
+// scope forbids opens nothing however it came to exist, and one naming something already in
+// scope has nothing to open. Never throws; anything unreadable yields no target.
+export function approvedTargets(root, nowMs, { approvalTtlMs = APPROVAL_TTL_MS } = {}) {
+  try {
+    const dir = stateDir(root, ESCALATIONS_DIR)
+    if (!dir) return []
+    const scope = sealedScope(root, nowMs)
+    if (scope.problem) return []
+    const targets = tokenIds(dir).flatMap((id) => {
+      const status = escalationStatus(root, id, nowMs, { approvalTtlMs })
+      if (status.code !== 'APPROVED' || status.id !== id || typeof status.target !== 'string') return []
+      const match = matchTarget(scope.loaded, status.target)
+      return !match.ok && match.escalatable === true ? [status.target] : []
+    })
+    return [...new Set(targets)]
+  } catch {
+    return []
   }
 }

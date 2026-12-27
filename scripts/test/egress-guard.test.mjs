@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { egressDecision, egressTargets } from '../lib/egress-guard.mjs'
+import { APPROVAL_TTL_MS, ESCALATIONS_DIR, approvedTargets, escalationStatus, requestEscalation, resolveEscalation } from '../lib/escalation.mjs'
 import { SCOPE_FILE } from '../lib/scope.mjs'
-import { CANDIDATE_FILE, importScope } from '../lib/scope-guard.mjs'
+import { CANDIDATE_FILE, HASH_FILE, importScope } from '../lib/scope-guard.mjs'
+import { bindingId } from '../lib/verification.mjs'
 
 const GUARD = fileURLToPath(new URL('../guard.mjs', import.meta.url))
 const CLI = fileURLToPath(new URL('../sec-loop.mjs', import.meta.url))
@@ -20,7 +22,7 @@ const SCOPE = {
   authorized_at: '2026-05-01T00:00:00Z',
   expires: '2099-01-01T00:00:00Z',
   targets: ['local:.', 'app.example.test', 'https://api.example.test/v1', '10.0.0.0/29', '*.lab.example.test'],
-  out_of_scope: ['local:./vendor', 'admin.example.test', '10.0.0.5'],
+  out_of_scope: ['local:./vendor', 'admin.example.test', '10.0.0.5', 'https://partner.example.test/private'],
   deny_defaults: { cloud_metadata: true, sensitive_tlds: true },
   rules: ['read only'],
 }
@@ -45,7 +47,33 @@ function hook(root, command, mode = 'default') {
   return { decision: permissionDecision, reason: permissionDecisionReason }
 }
 
-const decide = (root, command) => egressDecision({ toolName: 'Bash', toolInput: { command }, root, nowMs: NOW })
+const decide = (root, command, nowMs = NOW) => egressDecision({ toolName: 'Bash', toolInput: { command }, root, nowMs })
+
+const SESSION = { kind: 'agent', id: 'session:s1' }
+const OWNER = { kind: 'human', id: 'tty:owner' }
+const APPROVED_AT = NOW + 1000
+const HOST = 'neverlisted.example.test'
+const ALLOW = { deny: false, ask: false, reason: '' }
+const level = ({ deny, ask }) => (deny ? 'deny' : ask ? 'ask' : 'allow')
+
+// The real path: the session asks, the owner confirms. Returns the id of the spent token.
+function approve(root, target, at = NOW) {
+  const asked = requestEscalation(root, { action: 'probe', target, reason: 'found in recon, not listed', actor: SESSION, nowMs: at, notify: () => false })
+  assert.equal(asked.code, 'ESCALATED', target)
+  assert.equal(resolveEscalation(root, asked.id, { actor: OWNER, nowMs: at + 1000 }).code, 'OK')
+  return asked.id
+}
+
+// What a session that got past the write hook could leave behind: a spent token and its receipt,
+// consistent with each other, naming a target that could never have been requested.
+function plant(root, fromId, target) {
+  const dir = join(root, ESCALATIONS_DIR)
+  const { status, resolved_at, confirmer, ...sealed } = JSON.parse(readFileSync(join(dir, `${fromId}.json`), 'utf8'))
+  const id = bindingId({ ...sealed, target })
+  writeFileSync(join(dir, `${id}.json`), JSON.stringify({ ...sealed, target, status, resolved_at, confirmer }))
+  writeFileSync(join(dir, `${id}.used`), JSON.stringify({ id, resolved_at, confirmer }))
+  return id
+}
 
 test('RB-egress-forbidden: an excluded host, a cloud metadata address and a sensitive domain are denied in every permission mode', (t) => {
   const root = project(t)
@@ -97,6 +125,94 @@ test('RB-egress-block: an allowed address block that holds an excluded address i
   assert.match(decide(root, 'nmap 10.0.0.0/29').reason, /10\.0\.0\.5 is out of scope/)
   // A block too large to enumerate is one candidate, and one candidate that cannot be checked.
   assert.equal(decide(root, 'nmap 10.0.0.0/16').deny, true)
+})
+
+test('RB-egress-approved: a host the owner confirmed an escalation for goes ahead, and no other unlisted host does', (t) => {
+  const root = project(t)
+  const commands = [`curl https://${HOST}/health`, `nmap -sV ${HOST}`, `ssh deploy@${HOST} uptime`]
+  for (const command of commands) assert.equal(level(decide(root, command, APPROVED_AT)), 'ask', command)
+  approve(root, HOST)
+  assert.deepEqual(approvedTargets(root, APPROVED_AT), [HOST])
+  for (const command of commands) assert.deepEqual(decide(root, command, APPROVED_AT), ALLOW, command)
+  assert.equal(level(decide(root, 'curl https://staging.example.test/health', APPROVED_AT)), 'ask')
+  assert.equal(level(decide(root, `curl https://${HOST}/ https://staging.example.test/`, APPROVED_AT)), 'ask')
+  // A request still waiting for the owner opens nothing.
+  requestEscalation(root, { action: 'probe', target: 'staging.example.test', reason: 'not listed', actor: SESSION, nowMs: NOW, notify: () => false })
+  assert.equal(level(decide(root, 'curl https://staging.example.test/health', APPROVED_AT)), 'ask')
+})
+
+test('RB-egress-approved-hook: the hook itself lets an approved host through where nobody answers a prompt', (t) => {
+  const root = project(t)
+  assert.equal(hook(root, `curl https://${HOST}/health`, 'bypassPermissions').decision, 'deny')
+  approve(root, HOST, Date.now() - 1000)
+  assert.equal(hook(root, `curl https://${HOST}/health`, 'bypassPermissions').decision, null)
+  assert.equal(hook(root, 'curl https://staging.example.test/health', 'bypassPermissions').decision, 'deny')
+})
+
+test('RB-egress-approved-url: an approval for a URL opens that path and nothing beside it on the same host', (t) => {
+  const root = project(t)
+  approve(root, `https://${HOST}/health`)
+  assert.deepEqual(decide(root, `curl https://${HOST}/health/live`, APPROVED_AT), ALLOW)
+  for (const command of [`curl https://${HOST}/admin`, `curl http://${HOST}/health`, `curl https://${HOST}:8443/health`, `nmap ${HOST}`]) {
+    assert.equal(level(decide(root, command, APPROVED_AT)), 'ask', command)
+  }
+})
+
+test('RB-egress-approval-window: an approval stops opening its host once the approval window has passed', (t) => {
+  const root = project(t)
+  approve(root, HOST)
+  assert.deepEqual(decide(root, `curl https://${HOST}/`, APPROVED_AT + APPROVAL_TTL_MS), ALLOW)
+  assert.equal(level(decide(root, `curl https://${HOST}/`, APPROVED_AT + APPROVAL_TTL_MS + 1)), 'ask')
+  // A confirmation dated ahead of the clock is not one yet.
+  assert.equal(level(decide(root, `curl https://${HOST}/`, APPROVED_AT - 1)), 'ask')
+})
+
+test('RB-egress-approval-scope: an approval stops opening its host when the scope is sealed again after it', (t) => {
+  const root = project(t)
+  approve(root, HOST)
+  assert.deepEqual(decide(root, `curl https://${HOST}/`, APPROVED_AT), ALLOW)
+  rmSync(join(root, SCOPE_FILE))
+  rmSync(join(root, HASH_FILE))
+  writeFileSync(join(root, CANDIDATE_FILE), `${JSON.stringify({ ...SCOPE, rules: ['read only', 'no writes'] }, null, 2)}\n`)
+  assert.equal(importScope(join(root, CANDIDATE_FILE), join(root, SCOPE_FILE), { confirm: true, nowMs: NOW }).code, 'IMPORTED')
+  assert.deepEqual(approvedTargets(root, APPROVED_AT), [])
+  assert.equal(level(decide(root, `curl https://${HOST}/`, APPROVED_AT)), 'ask')
+})
+
+test('RB-egress-approval-forbidden: no approval opens what the scope forbids, not even a planted one that reads APPROVED', (t) => {
+  const root = project(t)
+  const real = approve(root, HOST)
+  for (const [target, command] of [
+    ['169.254.169.254', 'curl -s http://169.254.169.254/latest/meta-data/'],
+    ['admin.example.test', 'ssh deploy@admin.example.test uptime'],
+    ['portal.agency.gov', 'wget -qO- https://portal.agency.gov/login'],
+    ['10.0.0.5', 'nc -vz 10.0.0.5 443'],
+    ['$TARGET', 'curl "https://$TARGET/health"'],
+    ['*.example.test', 'curl https://staging.example.test/'],
+    ['0.0.0.0/0', 'curl http://198.51.100.7/'],
+  ]) {
+    const planted = plant(root, real, target)
+    assert.equal(escalationStatus(root, planted, APPROVED_AT).code, 'APPROVED', target)
+    assert.notDeepEqual(decide(root, command, APPROVED_AT), ALLOW, command)
+  }
+  assert.deepEqual(approvedTargets(root, APPROVED_AT), [HOST])
+  for (const command of ['curl -s http://169.254.169.254/latest/meta-data/', 'ssh deploy@admin.example.test uptime', 'wget -qO- https://portal.agency.gov/login', 'nc -vz 10.0.0.5 443', 'curl "https://$TARGET/health"']) {
+    assert.equal(decide(root, command, APPROVED_AT).deny, true, command)
+  }
+  // An exclusion inside a host the owner did approve still wins over the approval.
+  approve(root, 'partner.example.test')
+  assert.deepEqual(decide(root, 'curl https://partner.example.test/public', APPROVED_AT), ALLOW)
+  assert.equal(decide(root, 'curl https://partner.example.test/private/keys', APPROVED_AT).deny, true)
+  assert.equal(decide(root, `curl https://${HOST}/ && curl http://169.254.169.254/`, APPROVED_AT).deny, true)
+})
+
+test('RB-egress-approval-lookalike: an approval opens its host as the scope would match it, not a name that contains or resembles it', (t) => {
+  const root = project(t)
+  approve(root, HOST)
+  for (const host of [`${HOST}.evil.com`, 'neverlistedXexample.test', `evil-${HOST}`, `sub.${HOST}`, 'neverlisted.example.tes', `${HOST}@evil.com`, `evil.com/${HOST}`, `evil.com?h=${HOST}`, `evil.com#${HOST}`]) {
+    assert.equal(level(decide(root, `curl https://${host}/`, APPROVED_AT)), 'ask', host)
+  }
+  assert.deepEqual(decide(root, `curl https://${HOST.toUpperCase()}./`, APPROVED_AT), ALLOW)
 })
 
 test('RB-egress-url-path: a URL entry authorizes its path and nothing beside it on the same host', (t) => {
