@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { judgePacket } from './lib/judge.mjs'
 import { lockTest } from './lib/lock.mjs'
 import { resolveInside } from './lib/paths.mjs'
 import { scanFiles } from './lib/scan.mjs'
-import { loadScope } from './lib/scope.mjs'
+import { SCOPE_FILE, loadScope } from './lib/scope.mjs'
+import { CANDIDATE_FILE, importScope } from './lib/scope-guard.mjs'
 import { EXIT } from './lib/assess.mjs'
 import { PlanError } from './lib/plan.mjs'
 import { runPlan, scaffoldPlan } from './lib/validate.mjs'
@@ -16,6 +17,11 @@ import { checkVerification } from './lib/verification.mjs'
 const USAGE = `Usage: sec-loop.mjs <command>
 
   scope                       check .sec-loop/scope.json (exit 0 valid, 1 not)
+  scope import [candidate] --confirm
+                              owner only: turn a reviewed draft (default
+                              .sec-loop/scope.candidate.json) into .sec-loop/scope.json. It
+                              must load as a valid scope, and an existing authorization is
+                              never overwritten (exit 0 imported, 1 not)
   scan <file>...              look for secrets before a file leaves the machine
                               (exit 0 clean, 1 hit, 2 error; prints file:line:rule only)
   lock <test>                 record the test's hash after its first red run
@@ -57,6 +63,14 @@ function fail(message, code = 2) {
 function commandScope(root) {
   const result = loadScope(root, Date.now())
   process.stdout.write(result.ok ? 'SCOPE: VALID\n' : `SCOPE: INVALID (${result.reason})\n`)
+  process.exit(result.ok ? 0 : 1)
+}
+
+function commandScopeImport(root, args) {
+  const options = parseOptions(args, [], ['--confirm'])
+  const candidate = resolve(root, options._[0] ?? CANDIDATE_FILE)
+  const result = importScope(candidate, join(root, SCOPE_FILE), { confirm: options.confirm === true, nowMs: Date.now() })
+  process.stdout.write(result.ok ? 'IMPORTED\n' : `IMPORT FAILED (${result.code}: ${result.reason})\n`)
   process.exit(result.ok ? 0 : 1)
 }
 
@@ -166,7 +180,8 @@ async function commandAblate(root, args) {
 const [command, ...rest] = process.argv.slice(2)
 const root = process.cwd()
 
-if (command === 'scope') commandScope(root)
+if (command === 'scope' && rest[0] === 'import') commandScopeImport(root, rest.slice(1))
+else if (command === 'scope') commandScope(root)
 else if (command === 'scan') commandScan(rest)
 else if (command === 'lock') commandLock(root, rest[0])
 else if (command === 'check') commandCheck(root, rest[0])

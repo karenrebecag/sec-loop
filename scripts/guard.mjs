@@ -1,22 +1,25 @@
 #!/usr/bin/env node
-// PreToolUse hook on Write and Edit. The session that runs the loop must not be able to
-// authorize itself or quietly weaken the evidence, so edits to the scope file, the lock file
-// and any locked test stop at a prompt the owner answers.
+// PreToolUse hook on Write, Edit and Bash. The session that runs the loop must not be able to
+// authorize itself or quietly weaken the evidence. A write to the scope file is denied in every
+// permission mode: the agent drafts a candidate and the owner imports it out of band. Edits to
+// the lock file and to any locked test stop at a prompt the owner answers.
 //
 // Known limits, stated so nobody mistakes this for a sandbox:
 //  - Where a person can answer, it asks, so the owner can approve a legitimate change. In
 //    modes that answer prompts on their own it denies instead: several open reports
 //    (anthropics/claude-code #89561, #83766, #77212) show a hook's "ask" being approved there
 //    with nobody looking.
-//  - A file changed through the shell is not seen here. `validate` still catches a changed test
-//    by its hash, and a changed scope shows up in `git diff`.
-//  - If the hook input cannot be parsed, no decision is returned and the edit proceeds.
+//  - A shell command is only checked for a write to the scope file, and only by its text (see
+//    scope-guard.mjs). `validate` still catches a changed test by its hash.
+//  - Hook input that cannot be parsed is denied. Claude Code always sends valid JSON, so this
+//    never fires on a real call, and an unreadable call can no longer slip past unchecked.
 
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { LOCK_FILE, STATE_DIR, readLock } from './lib/lock.mjs'
 import { SCOPE_FILE } from './lib/scope.mjs'
+import { scopeWriteDecision } from './lib/scope-guard.mjs'
 
 export function decide(root, filePath) {
   if (typeof filePath !== 'string' || filePath === '') return null
@@ -40,25 +43,37 @@ export function decisionFor(permissionMode) {
   return UNATTENDED_MODES.has(permissionMode) ? 'deny' : 'ask'
 }
 
+function emit(permissionDecision, permissionDecisionReason) {
+  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason } }))
+}
+
+// The session can `cd` below the project, so the project directory is checked as well as cwd.
+function scopeRoots(input) {
+  return [...new Set([process.env.CLAUDE_PROJECT_DIR, input.cwd, process.cwd()].filter((dir) => typeof dir === 'string' && dir !== ''))]
+}
+
 function main() {
   let input
   try {
     input = JSON.parse(readFileSync(0, 'utf8'))
   } catch {
-    process.exit(0)
+    input = null
+  }
+  if (typeof input !== 'object' || input === null) {
+    emit('deny', 'sec-loop could not read this tool call, so it cannot tell whether it touches a protected file. Retry the call.')
+    return
+  }
+  const scopeWrite = scopeRoots(input)
+    .map((root) => scopeWriteDecision({ toolName: input.tool_name, toolInput: input.tool_input, root }))
+    .find((decision) => decision.deny)
+  if (scopeWrite) {
+    emit('deny', scopeWrite.reason)
+    return
   }
   const reason = decide(input.cwd || process.cwd(), input.tool_input && input.tool_input.file_path)
   if (!reason) process.exit(0)
   const decision = decisionFor(input.permission_mode)
-  process.stdout.write(
-    JSON.stringify({
-      hookSpecificOutput: {
-        hookEventName: 'PreToolUse',
-        permissionDecision: decision,
-        permissionDecisionReason: decision === 'deny' ? `${reason} Ask the owner to make this change.` : reason,
-      },
-    }),
-  )
+  emit(decision, decision === 'deny' ? `${reason} Ask the owner to make this change.` : reason)
 }
 
 function isEntrypoint() {
