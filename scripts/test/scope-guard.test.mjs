@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { SCOPE_FILE, loadScope } from '../lib/scope.mjs'
-import { CANDIDATE_FILE, importScope, scopeWriteDecision } from '../lib/scope-guard.mjs'
+import { CANDIDATE_FILE, HASH_FILE, importScope, scopeBindingDecision, scopeWriteDecision } from '../lib/scope-guard.mjs'
 
 const GUARD = fileURLToPath(new URL('../guard.mjs', import.meta.url))
 const NOW = Date.parse('2026-06-01T00:00:00Z')
@@ -230,7 +231,7 @@ test('RB-scope-import: a valid candidate is imported byte for byte and then load
   assert.deepEqual(importScope(candidate, dest, { confirm: true, nowMs: NOW }), { ok: true, code: 'IMPORTED', reason: '' })
   assert.equal(readFileSync(dest).equals(Buffer.from(VALID)), true)
   assert.equal(loadScope(root, NOW).ok, true)
-  assert.deepEqual(readdirSync(join(root, '.sec-loop')).sort(), ['scope.candidate.json', 'scope.json'])
+  assert.deepEqual(readdirSync(join(root, '.sec-loop')).sort(), ['scope.candidate.json', 'scope.json', 'scope.sha256'])
   assert.equal(importScope(candidate, dest, { confirm: true, nowMs: NOW }).code, 'DEST_EXISTS')
 })
 
@@ -248,4 +249,136 @@ test('RB-scope-import: the CLI refuses without --confirm and imports with it', (
   const imported = run('--confirm')
   assert.deepEqual([imported.status, imported.stdout], [0, 'IMPORTED\n'])
   assert.equal(readFileSync(join(root, SCOPE_FILE), 'utf8'), VALID)
+})
+
+const sha256Hex = (text) => createHash('sha256').update(text).digest('hex')
+
+function imported(t) {
+  const root = project(t)
+  writeFileSync(join(root, CANDIDATE_FILE), VALID)
+  assert.equal(importScope(join(root, CANDIDATE_FILE), join(root, SCOPE_FILE), { confirm: true, nowMs: NOW }).ok, true)
+  return root
+}
+
+test('RB-scope-binding: an import records the hash of the authorized bytes and the binding holds', (t) => {
+  const root = imported(t)
+  assert.equal(readFileSync(join(root, HASH_FILE), 'utf8'), `${sha256Hex(VALID)}\n`)
+  assert.deepEqual(scopeBindingDecision(root), { ok: true, code: 'SCOPE_SEALED', reason: '' })
+
+  writeFileSync(join(root, HASH_FILE), `  ${sha256Hex(VALID).toUpperCase()}\n\n`)
+  assert.equal(scopeBindingDecision(root).ok, true, 'case and surrounding whitespace do not matter')
+})
+
+test('RB-scope-binding: a scope changed after the import is refused until it is imported again', (t) => {
+  const root = imported(t)
+  writeFileSync(join(root, SCOPE_FILE), VALID.replace('local:.', 'local:/'))
+  assert.equal(loadScope(root, NOW).ok, true, 'the loader alone still accepts it')
+  const tampered = scopeBindingDecision(root)
+  assert.deepEqual([tampered.ok, tampered.code], [false, 'SCOPE_TAMPERED'])
+  assert.match(tampered.reason, /scope import --confirm/)
+
+  rmSync(join(root, SCOPE_FILE))
+  rmSync(join(root, HASH_FILE))
+  assert.equal(scopeBindingDecision(root).code, 'SCOPE_MISSING')
+  const changed = VALID.replace('read only', 'read and report only')
+  writeFileSync(join(root, CANDIDATE_FILE), changed)
+  assert.equal(importScope(join(root, CANDIDATE_FILE), join(root, SCOPE_FILE), { confirm: true, nowMs: NOW }).ok, true)
+  assert.equal(readFileSync(join(root, HASH_FILE), 'utf8').trim(), sha256Hex(changed))
+  assert.equal(scopeBindingDecision(root).code, 'SCOPE_SEALED')
+})
+
+test('RB-scope-binding: a scope with no recorded hash, or a stale one, is not an authorization', (t) => {
+  const root = project(t)
+  writeFileSync(join(root, SCOPE_FILE), VALID)
+  const unsealed = scopeBindingDecision(root)
+  assert.deepEqual([unsealed.ok, unsealed.code], [false, 'SCOPE_UNSEALED'])
+  assert.match(unsealed.reason, /scope import/)
+
+  writeFileSync(join(root, HASH_FILE), `${sha256Hex('another scope')}\n`)
+  assert.equal(scopeBindingDecision(root).code, 'SCOPE_TAMPERED')
+  writeFileSync(join(root, HASH_FILE), '')
+  assert.equal(scopeBindingDecision(root).code, 'SCOPE_TAMPERED')
+
+  assert.equal(scopeBindingDecision(undefined).ok, false, 'a bad root is a deny, not a throw')
+  assert.equal(scopeBindingDecision(join(root, 'absent')).code, 'SCOPE_MISSING')
+})
+
+test('RB-scope-binding: a symlinked scope, hash or state directory is refused', (t) => {
+  const root = imported(t)
+  const hash = readFileSync(join(root, HASH_FILE))
+
+  rmSync(join(root, HASH_FILE))
+  writeFileSync(join(root, 'hash.txt'), hash)
+  symlinkSync(join(root, 'hash.txt'), join(root, HASH_FILE))
+  assert.deepEqual([scopeBindingDecision(root).ok, scopeBindingDecision(root).code], [false, 'SCOPE_SYMLINK'])
+  rmSync(join(root, HASH_FILE))
+  writeFileSync(join(root, HASH_FILE), hash)
+  assert.equal(scopeBindingDecision(root).ok, true)
+
+  rmSync(join(root, SCOPE_FILE))
+  writeFileSync(join(root, 'scope-copy.json'), VALID)
+  symlinkSync(join(root, 'scope-copy.json'), join(root, SCOPE_FILE))
+  assert.deepEqual([scopeBindingDecision(root).ok, scopeBindingDecision(root).code], [false, 'SCOPE_SYMLINK'])
+
+  const linked = project(t)
+  rmSync(join(linked, '.sec-loop'), { recursive: true })
+  symlinkSync(join(imported(t), '.sec-loop'), join(linked, '.sec-loop'))
+  assert.deepEqual([scopeBindingDecision(linked).ok, scopeBindingDecision(linked).code], [false, 'SCOPE_SYMLINK'])
+})
+
+test('RB-scope-binding: an import that cannot record the hash imports nothing', (t) => {
+  const root = project(t)
+  writeFileSync(join(root, CANDIDATE_FILE), VALID)
+  mkdirSync(join(root, HASH_FILE))
+  const result = importScope(join(root, CANDIDATE_FILE), join(root, SCOPE_FILE), { confirm: true, nowMs: NOW })
+  assert.deepEqual([result.ok, result.code], [false, 'IMPORT_ERROR'])
+  assert.equal(existsSync(join(root, SCOPE_FILE)), false)
+  assert.deepEqual(readdirSync(join(root, '.sec-loop')).sort(), ['scope.candidate.json', 'scope.sha256'])
+})
+
+test('RB-scope-owner-only: the recorded hash cannot be written by Write, Edit or the shell', (t) => {
+  const root = imported(t)
+  for (const toolName of ['Write', 'Edit']) {
+    for (const path of [join(root, HASH_FILE), HASH_FILE, join(root, '.sec-loop/SCOPE.SHA256')]) {
+      const decision = fileTool(root, toolName, path)
+      assert.equal(decision.deny, true, `${toolName} ${path}`)
+      assert.match(decision.reason, /scope import --confirm/)
+    }
+  }
+  symlinkSync(join(root, HASH_FILE), join(root, 'digest.txt'))
+  assert.equal(fileTool(root, 'Write', join(root, 'digest.txt')).deny, true)
+
+  const writes = [
+    'shasum -a 256 .sec-loop/scope.json > .sec-loop/scope.sha256',
+    'echo abc >> .sec-loop/scope.sha256',
+    'cp forged.txt .sec-loop/scope.sha256',
+    'rm -f .sec-loop/scope.sha256',
+    'cd .sec-loop && echo abc > scope.sha256',
+    `node -e "fs.writeFileSync('.sec-loop/scope.sha256', h)"`,
+  ]
+  for (const command of writes) assert.equal(bash(root, command).deny, true, command)
+  for (const command of ['cat .sec-loop/scope.sha256', 'echo x > .sec-loop/scope.candidate.json', 'echo x > notes/scope.sha256.bak']) {
+    assert.equal(bash(root, command).deny, false, command)
+  }
+  assert.equal(fileTool(root, 'Write', join(root, CANDIDATE_FILE)).deny, false)
+
+  const hook = { cwd: root, permission_mode: 'default', tool_name: 'Write', tool_input: { file_path: join(root, HASH_FILE), content: 'abc' } }
+  assert.equal(runGuard(JSON.stringify(hook), root).output.permissionDecision, 'deny')
+})
+
+test('RB-scope-binding: the CLI and the judge refuse a scope that changed after the import', async (t) => {
+  const root = imported(t)
+  const cli = fileURLToPath(new URL('../sec-loop.mjs', import.meta.url))
+  const check = () => spawnSync(process.execPath, [cli, 'scope'], { cwd: root, encoding: 'utf8' })
+  assert.deepEqual([check().status, check().stdout], [0, 'SCOPE: VALID\n'])
+
+  writeFileSync(join(root, SCOPE_FILE), VALID.replace('local:.', 'local:/'))
+  const changed = check()
+  assert.equal(changed.status, 1)
+  assert.match(changed.stdout, /^SCOPE: INVALID \(scope\.json changed since it was authorized/)
+
+  const { judgePacket } = await import('../lib/judge.mjs')
+  const verdict = await judgePacket({ root, packetPath: '.sec-loop/packets/f1.md', apiKey: 'k', deps: { now: () => NOW } })
+  assert.equal(verdict.status, 'refused')
+  assert.match(verdict.reason, /^not authorized: scope\.json changed since it was authorized/)
 })

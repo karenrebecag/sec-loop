@@ -6,7 +6,7 @@ import { lockTest } from './lib/lock.mjs'
 import { resolveInside } from './lib/paths.mjs'
 import { scanFiles } from './lib/scan.mjs'
 import { SCOPE_FILE, loadScope } from './lib/scope.mjs'
-import { CANDIDATE_FILE, importScope } from './lib/scope-guard.mjs'
+import { CANDIDATE_FILE, importScope, scopeBindingDecision } from './lib/scope-guard.mjs'
 import { EXIT } from './lib/assess.mjs'
 import { PlanError } from './lib/plan.mjs'
 import { runPlan, scaffoldPlan } from './lib/validate.mjs'
@@ -69,7 +69,8 @@ function fail(message, code = 2) {
 }
 
 function commandScope(root) {
-  const result = loadScope(root, Date.now())
+  const loaded = loadScope(root, Date.now())
+  const result = loaded.ok ? scopeBindingDecision(root) : loaded
   process.stdout.write(result.ok ? 'SCOPE: VALID\n' : `SCOPE: INVALID (${result.reason})\n`)
   process.exit(result.ok ? 0 : 1)
 }

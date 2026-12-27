@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -8,6 +8,9 @@ import { SCOPE_FILE, STATE_DIR, loadScope } from './scope.mjs'
 // confirms it directly (OWASP LLM03). The agent drafts the candidate; `importScope` is the
 // owner's step. This file is copied byte-identical across the three loop repos.
 export const CANDIDATE_FILE = `${STATE_DIR}/scope.candidate.json`
+// The hash of the bytes the owner authorized, recorded at import and compared at every gate, so
+// a scope file changed by a write the gate below did not see stops being an authorization.
+export const HASH_FILE = `${STATE_DIR}/scope.sha256`
 
 const MAX_COMMAND_CHARS = 20000
 const ESCALATION = `The authorization file ${SCOPE_FILE} is owner-only. Draft ${CANDIDATE_FILE} instead and ask the owner to run \`sec-loop.mjs scope import --confirm\`.`
@@ -17,11 +20,14 @@ const TOO_LONG = `This command is longer than ${MAX_COMMAND_CHARS} characters, t
 const allow = { deny: false, reason: '' }
 const denyWith = (reason) => ({ deny: true, reason })
 
-const SCOPE_NAME = basename(SCOPE_FILE)
 const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+// The recorded hash is owner-only like the scope: an agent that could write it could re-seal a
+// scope it changed.
+const OWNER_ONLY_FILES = [SCOPE_FILE, HASH_FILE]
+const OWNER_ONLY_NAMES = `(?:${OWNER_ONLY_FILES.map((file) => escaped(basename(file))).join('|')})`
 // `scope.candidate.json`, `myscope.json` and `scope.json.bak` are other files.
-const SCOPE_WORD = new RegExp(`(^|[^\\w.-])${escaped(SCOPE_NAME)}$`, 'i')
-const SCOPE_ANYWHERE = new RegExp(`(^|[^\\w.-])${escaped(SCOPE_NAME)}(?![\\w.-])`, 'i')
+const SCOPE_WORD = new RegExp(`(^|[^\\w.-])${OWNER_ONLY_NAMES}$`, 'i')
+const SCOPE_ANYWHERE = new RegExp(`(^|[^\\w.-])${OWNER_ONLY_NAMES}(?![\\w.-])`, 'i')
 const STATE_DIR_WORD = new RegExp(`(^|[^\\w.-])${escaped(STATE_DIR)}/*$`, 'i')
 const STATE_DIR_GLOB = new RegExp(`${escaped(STATE_DIR)}/+[^/]*[*?[{]`, 'i')
 const SCRIPT_TEXT = /[\s;|&<>()'"=]/
@@ -51,8 +57,8 @@ function fileWriteDecision(filePath, root) {
   if (typeof root !== 'string' || root === '') return scopeLike ? denyWith(ESCALATION) : allow
   try {
     const target = resolve(root, filePath)
-    const scope = resolve(root, SCOPE_FILE)
-    if (sameFile(target, scope) || sameFile(canonical(target), canonical(scope))) return denyWith(ESCALATION)
+    const ownerOnly = OWNER_ONLY_FILES.map((file) => resolve(root, file))
+    if (ownerOnly.some((file) => sameFile(target, file) || sameFile(canonical(target), canonical(file)))) return denyWith(ESCALATION)
     return allow
   } catch {
     return scopeLike ? denyWith(ESCALATION) : allow
@@ -180,19 +186,27 @@ function lstatOrNull(path) {
   }
 }
 
-function readCandidate(candidatePath) {
-  const stat = lstatOrNull(candidatePath)
-  if (!stat) return refused('CANDIDATE_MISSING', `no candidate at ${candidatePath}`)
-  if (stat.isSymbolicLink()) return refused('SYMLINK', `${candidatePath} is a symbolic link`)
-  if (!stat.isFile()) return refused('CANDIDATE_UNREADABLE', `${candidatePath} is not a regular file`)
+function readPlainFile(path) {
+  const stat = lstatOrNull(path)
+  if (!stat) return { problem: 'missing' }
+  if (stat.isSymbolicLink()) return { problem: 'symlink' }
+  if (!stat.isFile()) return { problem: 'irregular' }
   // O_NOFOLLOW closes the gap between the check above and the read.
-  const fd = openSync(candidatePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
   try {
-    if (!fstatSync(fd).isFile()) return refused('CANDIDATE_UNREADABLE', `${candidatePath} is not a regular file`)
+    if (!fstatSync(fd).isFile()) return { problem: 'irregular' }
     return { bytes: readFileSync(fd) }
   } finally {
     closeSync(fd)
   }
+}
+
+function readCandidate(candidatePath) {
+  const file = readPlainFile(candidatePath)
+  if (file.problem === 'missing') return refused('CANDIDATE_MISSING', `no candidate at ${candidatePath}`)
+  if (file.problem === 'symlink') return refused('SYMLINK', `${candidatePath} is a symbolic link`)
+  if (file.problem) return refused('CANDIDATE_UNREADABLE', `${candidatePath} is not a regular file`)
+  return file
 }
 
 function destProblem(destPath) {
@@ -237,6 +251,38 @@ function placeAtomically(bytes, destPath) {
   return null
 }
 
+const sha256Hex = (bytes) => createHash('sha256').update(bytes).digest('hex')
+
+// Overwrites on purpose: the hash is derived from the bytes that were just authorized, so an
+// older one left behind by a removed scope must not outlive it.
+function recordHash(bytes, destPath) {
+  const dir = dirname(destPath)
+  const name = basename(HASH_FILE)
+  const staged = join(dir, `.${name}.${randomBytes(8).toString('hex')}.tmp`)
+  writeFileSync(staged, `${sha256Hex(bytes)}\n`, { flag: 'wx' })
+  try {
+    renameSync(staged, join(dir, name))
+  } finally {
+    if (lstatOrNull(staged)) unlinkSync(staged)
+  }
+}
+
+// A scope without its hash can never pass a gate and would block the next import, so the file
+// this import just created is taken back.
+function sealOrUndo(bytes, destPath) {
+  try {
+    recordHash(bytes, destPath)
+    return null
+  } catch (error) {
+    try {
+      unlinkSync(destPath)
+    } catch {
+      // Left in place it stays unsealed, which every gate refuses.
+    }
+    return refused('IMPORT_ERROR', `the authorized hash could not be recorded (${error?.code || error?.name || 'error'}), so nothing was imported`)
+  }
+}
+
 export function importScope(candidatePath, destPath, { confirm, nowMs } = {}) {
   if (confirm !== true) return refused('NOT_CONFIRMED', 'pass --confirm to authorize')
   try {
@@ -246,9 +292,35 @@ export function importScope(candidatePath, destPath, { confirm, nowMs } = {}) {
     if (!candidate.bytes) return candidate
     const decision = validate(candidate.bytes, nowMs)
     if (!decision.ok) return refused(decision.code, decision.reason)
-    return placeAtomically(candidate.bytes, destPath) ?? { ok: true, code: 'IMPORTED', reason: '' }
+    return placeAtomically(candidate.bytes, destPath) ?? sealOrUndo(candidate.bytes, destPath) ?? { ok: true, code: 'IMPORTED', reason: '' }
   } catch (error) {
     if (error?.code === 'ELOOP') return refused('SYMLINK', `${candidatePath} is a symbolic link`)
     return refused('IMPORT_ERROR', `the import could not be completed (${error?.code || error?.name || 'error'})`)
+  }
+}
+
+const UNSEALED = 'scope.json was not sealed by `scope import`; import it so its authorized hash is recorded'
+const TAMPERED = 'scope.json changed since it was authorized; re-import it with `scope import --confirm`'
+
+// Run at every gate next to the loader: the loader says the file is a valid scope, this says it
+// is still the one the owner imported.
+export function scopeBindingDecision(root) {
+  try {
+    if (typeof root !== 'string' || root === '') return refused('SCOPE_MISSING', `no ${SCOPE_FILE}`)
+    // A linked state directory would let both files be read from outside the project.
+    if (lstatOrNull(join(root, STATE_DIR))?.isSymbolicLink()) return refused('SCOPE_SYMLINK', `${STATE_DIR} is a symbolic link`)
+    const scope = readPlainFile(join(root, SCOPE_FILE))
+    if (scope.problem === 'missing') return refused('SCOPE_MISSING', `no ${SCOPE_FILE}`)
+    if (scope.problem === 'symlink') return refused('SCOPE_SYMLINK', `${SCOPE_FILE} is a symbolic link`)
+    if (scope.problem) return refused('SCOPE_UNSEALED', `${SCOPE_FILE} is not a regular file`)
+    const recorded = readPlainFile(join(root, HASH_FILE))
+    if (recorded.problem === 'missing') return refused('SCOPE_UNSEALED', UNSEALED)
+    if (recorded.problem === 'symlink') return refused('SCOPE_SYMLINK', `${HASH_FILE} is a symbolic link`)
+    if (recorded.problem) return refused('SCOPE_UNSEALED', `${HASH_FILE} is not a regular file`)
+    if (recorded.bytes.toString('utf8').trim().toLowerCase() !== sha256Hex(scope.bytes)) return refused('SCOPE_TAMPERED', TAMPERED)
+    return { ok: true, code: 'SCOPE_SEALED', reason: '' }
+  } catch (error) {
+    if (error?.code === 'ELOOP') return refused('SCOPE_SYMLINK', `${SCOPE_FILE} or ${HASH_FILE} is a symbolic link`)
+    return refused('SCOPE_UNSEALED', `the authorized hash of ${SCOPE_FILE} could not be checked (${error?.code || error?.name || 'error'})`)
   }
 }
