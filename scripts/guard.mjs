@@ -13,6 +13,9 @@
 //    with nobody looking.
 //  - A shell command is only checked for a write to the scope file, and only by its text (see
 //    scope-guard.mjs). `validate` still catches a changed test by its hash.
+//  - A network command is checked against the scope, the run is counted and capped, and a
+//    request waiting for the owner pauses the session, all by reading the call's text and the
+//    state on disk (see egress-guard.mjs and action-guard.mjs for what that does not see).
 //  - Hook input that cannot be parsed is denied. Claude Code always sends valid JSON, so this
 //    never fires on a real call, and an unreadable call can no longer slip past unchecked.
 
@@ -21,6 +24,8 @@ import { isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { LOCK_FILE, STATE_DIR, readLock } from './lib/lock.mjs'
 import { SCOPE_FILE } from './lib/scope.mjs'
+import { actionDecision } from './lib/action-guard.mjs'
+import { egressDecision } from './lib/egress-guard.mjs'
 import { scopeWriteDecision } from './lib/scope-guard.mjs'
 import { stateWriteDecision } from './lib/state-guard.mjs'
 
@@ -55,6 +60,21 @@ function scopeRoots(input) {
   return [...new Set([process.env.CLAUDE_PROJECT_DIR, input.cwd, process.cwd()].filter((dir) => typeof dir === 'string' && dir !== ''))]
 }
 
+// One directory spelled two ways (/tmp and /private/tmp) is one run: counted once per call.
+function runRoots(input) {
+  return [
+    ...new Set(
+      scopeRoots(input).map((dir) => {
+        try {
+          return realpathSync(dir)
+        } catch {
+          return dir
+        }
+      }),
+    ),
+  ]
+}
+
 function main() {
   let input
   try {
@@ -71,6 +91,26 @@ function main() {
     .find((decision) => decision.deny)
   if (ownerOnly) {
     emit('deny', ownerOnly.reason)
+    return
+  }
+  // Only a call the file gates let through is counted against the run, and only then is its
+  // text read for hosts.
+  const call = { toolName: input.tool_name, toolInput: input.tool_input, nowMs: Date.now() }
+  const roots = runRoots(input)
+  const stopped = roots.map((root) => actionDecision({ ...call, root })).find((decision) => decision.deny)
+  if (stopped) {
+    emit('deny', stopped.reason)
+    return
+  }
+  const egress = roots.map((root) => egressDecision({ ...call, root }))
+  const forbidden = egress.find((decision) => decision.deny)
+  if (forbidden) {
+    emit('deny', forbidden.reason)
+    return
+  }
+  const unlisted = egress.find((decision) => decision.ask)
+  if (unlisted) {
+    emit(decisionFor(input.permission_mode), unlisted.reason)
     return
   }
   const reason = decide(input.cwd || process.cwd(), input.tool_input && input.tool_input.file_path)
