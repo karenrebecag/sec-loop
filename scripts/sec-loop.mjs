@@ -13,6 +13,7 @@ import { runPlan, scaffoldPlan } from './lib/validate.mjs'
 import { runAblation } from './lib/ablate.mjs'
 import { HuntError, runHunt } from './lib/hunt.mjs'
 import { checkVerification } from './lib/verification.mjs'
+import { OracleError, runOracle } from './lib/oracle.mjs'
 
 const USAGE = `Usage: sec-loop.mjs <command>
 
@@ -28,6 +29,12 @@ const USAGE = `Usage: sec-loop.mjs <command>
   check <record.json>         check a verification record: every phase present, every cited
                               line quoted as it is in the file, and a verdict that follows
                               from the gates (exit 0 ok, 1 problems listed)
+  oracle <record.json>        judge the proof of a verification record from its two recorded
+                              outputs: the positive run must show a success pattern, the
+                              negative control must show a baseline pattern, and no success
+                              pattern may appear in the control (prints one JSON line;
+                              exit 0 discriminating, 1 non-discriminating, 10 inconclusive,
+                              64 invalid oracle)
   hunt <hunt.json>            run a variant hunt's search ladder on the baseline and on the
                               fix: every rung must still match the known instance, and
                               every candidate must be triaged (prints JSON; exit 0 complete,
@@ -124,6 +131,20 @@ function commandCheck(root, file) {
   process.exit(problems.length > 0 ? 1 : 0)
 }
 
+function commandOracle(root, file) {
+  if (!file) fail('oracle needs the path of a verification record')
+  try {
+    const record = JSON.parse(readFileSync(resolve(root, file), 'utf8'))
+    // A bare oracle object is accepted too, so the proof can be judged before the record is whole.
+    const { verdict, reason, matched, noiseMatches, positivePath, controlPath } = runOracle(root, record?.phases?.poc?.oracle ?? record)
+    process.stdout.write(`${JSON.stringify({ verdict, reason, matched, noise_matches: noiseMatches, positive: positivePath, negative_control: controlPath })}\n`)
+    process.exit(verdict === 'discriminating' ? EXIT.clean : verdict === 'non_discriminating' ? EXIT.findings : EXIT.incomplete)
+  } catch (error) {
+    if (error instanceof OracleError || error instanceof SyntaxError) fail(error.message, EXIT.invalid)
+    fail(`cannot read the record: ${error.message}`, EXIT.invalid)
+  }
+}
+
 function commandHunt(root, file) {
   if (!file) fail('hunt needs the path of a hunt file')
   try {
@@ -185,6 +206,7 @@ else if (command === 'scope') commandScope(root)
 else if (command === 'scan') commandScan(rest)
 else if (command === 'lock') commandLock(root, rest[0])
 else if (command === 'check') commandCheck(root, rest[0])
+else if (command === 'oracle') commandOracle(root, rest[0])
 else if (command === 'hunt') commandHunt(root, rest[0])
 else if (command === 'plan') commandPlan(root, rest)
 else if (command === 'validate') await commandValidate(root, rest)
