@@ -41,7 +41,19 @@ A **citation** is `{ "file": "src/notes.mjs", "line": 12, "quote": "return store
       "executable": { "skipped": "covered by the unit test" },
       "unit_test": { "path": "test/idor.test.mjs" },
       "negative": "the same request as alice is the legitimate case",
-      "verification": "the test fails on the current code at the ownership assertion"
+      "verification": "the test fails on the current code at the ownership assertion",
+      "oracle": {
+        "positive": {
+          "command": "node --test test/idor.test.mjs",
+          "output_path": ".sec-loop/verifications/F-001/positive.txt",
+          "success_patterns": ["\"owner\":\"alice\""]
+        },
+        "negative_control": {
+          "command": "node --test test/idor-owner.test.mjs",
+          "output_path": ".sec-loop/verifications/F-001/control.txt",
+          "baseline_patterns": ["^HTTP/1\\.1 403"]
+        }
+      }
     },
     "devils_advocate": [{ "question": 1, "answer": "..." }]
   },
@@ -68,7 +80,22 @@ A **citation** is `{ "file": "src/notes.mjs", "line": 12, "quote": "return store
 - `bounds`, `race`: `{ "applicable": true, "proof": "..." }` or `"analysis"` for race; or `{ "applicable": false, "reason": "..." }`.
 - `impact.control`: `primary` or `defense_in_depth`.
 - `poc.executable`, `poc.unit_test`: `{ "path": "..." }` or `{ "skipped": "why" }`.
-- `gates.<name>.pass`: `true` or `false`. `math_bounds` may be `"n/a"`.
+- `poc.oracle.positive`: `output_path` (the saved output of the attack run) and `success_patterns` (regular expressions; one must match it). `command` is optional and only informs the reader.
+- `poc.oracle.negative_control`: `output_path` (the saved output of the same run without the attack: the legitimate user, the benign input) and `baseline_patterns` (one must match it, which shows the control ran). `command` is optional.
+- `gates.<name>.pass`: `true`, `false` (refuted: the gate cites the line that makes it fail), or `"blocked"` (it could not be decided: the proof did not run, the target was unreachable, the code was missing). `math_bounds` may be `"n/a"`.
+- `verdict`: `TRUE_POSITIVE`, `FALSE_POSITIVE`, or `UNVERIFIED`.
+- `constraint`, `next`: top-level strings, required when the verdict is `UNVERIFIED`. `constraint` is what blocked the check; `next` is the discriminating test that would settle it.
+
+An `UNVERIFIED` record differs from the example above only in these fields:
+
+```json
+{
+  "gates": { "poc_validation": { "pass": "blocked", "evidence": "the staging host refused the connection" } },
+  "verdict": "UNVERIFIED",
+  "constraint": "the staging host was unreachable, so the proof never ran",
+  "next": "run the proof as bob and as alice against a reachable instance and compare the two outputs"
+}
+```
 
 ## What the check enforces
 
@@ -76,4 +103,22 @@ A **citation** is `{ "file": "src/notes.mjs", "line": 12, "quote": "return store
 - Every citation matches its file.
 - A gate that fails (other than `process`) carries `at`, a citation of the line that makes it fail.
 - The gates agree with the phases: `reachability` cannot pass with `attacker_control.level` `none` or a `trusted` source, and `environment` cannot pass with a protection marked `prevents`.
-- The verdict is `TRUE_POSITIVE` exactly when every gate passes.
+- The verdict follows from the gates. `FALSE_POSITIVE` when a gate other than `process` is `false`: one cited refutation decides it, even if another gate is blocked. Otherwise `UNVERIFIED` when a gate is `"blocked"` or `process` is `false` (missing evidence refutes nothing). Otherwise `TRUE_POSITIVE`. A record that declares another verdict is listed as a problem, with the verdict it should carry.
+- An `UNVERIFIED` record carries `constraint` and `next`.
+- A `TRUE_POSITIVE` carries `phases.poc.oracle` and the oracle judges it `discriminating`. A missing, invalid, `non_discriminating` or `inconclusive` oracle is listed as a problem; if the proof cannot be made discriminating, set `poc_validation` to `"blocked"` and the verdict to `UNVERIFIED`. `FALSE_POSITIVE` and `UNVERIFIED` need no oracle.
+
+## The oracle
+
+`sec-loop.mjs oracle <record.json>` reads `phases.poc.oracle` and prints one JSON line. A `TRUE_POSITIVE` needs `"verdict": "discriminating"` (exit 0). `check` runs the same oracle and refuses a `TRUE_POSITIVE` without it; run `oracle` on its own to see why a proof fails.
+
+| Verdict | Exit | Meaning |
+|---|---|---|
+| `discriminating` | 0 | A success pattern matches the positive output, a baseline pattern matches the control, and no success pattern matches the control |
+| `non_discriminating` | 1 | A success pattern also matches the control (`reason: noise_match`, listed in `noise_matches`): the proof fires with or without the bug |
+| `inconclusive` | 10 | The positive output has no success pattern (`positive_no_match`), or the control has no baseline pattern (`control_no_baseline`), so it may never have run |
+| none | 64 | The oracle is invalid: a pattern that does not compile or that matches empty output, an output file that is missing, outside the repository, or larger than 1 MiB, the same file given twice, or a pattern that did not finish within 1000 ms |
+
+- The two outputs are two different files inside the repository, with paths relative to it.
+- Patterns are JavaScript regular expressions, matched per line (`^` and `$` anchor to a line). An invalid one is an error, never a substring match.
+- Matching runs under a hard limit of 1000 ms. A pattern that backtracks past it is an error, never a verdict: rewrite it without nested quantifiers.
+- The exit code of the proof is not read: an exploit may exit non-zero and still work. Only the patterns decide.

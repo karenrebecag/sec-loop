@@ -1,0 +1,96 @@
+name: security
+
+on: [push, pull_request]
+
+# Nothing here writes to the repository or calls an API, so the token gets read access only.
+permissions:
+  contents: read
+
+# Every `uses:` is pinned to a full commit SHA and every tool to an exact version: a tag or a
+# range that can move is a dependency that can change without a diff in this repository.
+# The jobs have no `needs:` so one run reports every kind of finding, not only the first.
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 20
+      - run: npm ci
+      - run: node --test scripts/test/*.test.mjs
+
+  sca:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 20
+      # Reads package-lock.json only, so nothing from the registry is installed or executed.
+      - run: npm audit --audit-level=high
+
+  sast:
+    runs-on: ubuntu-latest
+    env:
+      SEMGREP_VERSION: 1.190.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # `semgrep scan` with named configs needs no account or token; `semgrep ci` does.
+      # HACK: the engine is pinned but p/javascript and p/security-audit are fetched from
+      # semgrep.dev at run time, so their rule content is not pinned. Vendor the rulesets
+      # under .semgrep/ and drop the registry configs when rule drift must be reviewable.
+      - run: >
+          pipx run --spec "semgrep==${SEMGREP_VERSION}" semgrep scan
+          --config p/javascript
+          --config p/security-audit
+          --config .semgrep
+          --error
+          --metrics=off
+          .
+
+  secrets:
+    runs-on: ubuntu-latest
+    env:
+      # The scanner's rule data and its own tests must contain key-shaped examples. Each entry
+      # is one `file:rule` pair, so any other rule in these files, and these rules in any other
+      # file, still fail the job.
+      KNOWN_FIXTURES: |
+        scripts/lib/rules/gitleaks.json:google-api-key
+        scripts/test/detect.test.mjs:aws-access-key
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 20
+      - name: Scan tracked files with the repository's own scanner
+        shell: bash
+        run: |
+          mapfile -d '' files < <(git ls-files -z)
+          set +e
+          report=$(node scripts/sec-loop.mjs scan "${files[@]}")
+          status=$?
+          set -e
+          printf '%s\n' "$report"
+          # 0 is clean and 1 is a hit; anything else means the scan itself broke, which must
+          # never pass as clean.
+          if [ "$status" -eq 0 ]; then exit 0; fi
+          if [ "$status" -ne 1 ]; then exit "$status"; fi
+          unexpected=$(printf '%s\n' "$report" \
+            | grep -v '^SCAN: ' \
+            | sed -E 's/^([^:]+):[0-9]+:/\1:/' \
+            | grep -vxFf <(printf '%s' "$KNOWN_FIXTURES") || true)
+          if [ -n "$unexpected" ]; then
+            printf 'Secret-shaped text outside the known fixtures:\n%s\n' "$unexpected"
+            exit 1
+          fi
+          echo 'Every hit is a known fixture.'

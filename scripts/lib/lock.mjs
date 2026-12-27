@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { STATE_DIR } from './scope.mjs'
 
-export const STATE_DIR = '.sec-loop'
+export { STATE_DIR }
 export const LOCK_FILE = `${STATE_DIR}/lock.json`
 
 export function hashFile(abs) {

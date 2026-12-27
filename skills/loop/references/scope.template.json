@@ -1,17 +1,33 @@
 {
-  "authorized_by": "<your name: the owner of this code>",
+  "_comment": [
+    "Esta autorizacion la escribe la persona duena del codigo, nunca el agente.",
+    "version: siempre 2. Un archivo sin version (v1) se rechaza.",
+    "expires: fecha y hora ISO-8601 con zona explicita (Z o +hh:mm). Sin zona se rechaza.",
+    "targets y out_of_scope: cada entrada es un texto o {\"target\": ..., \"type\": ...}, con type en local, host, ip, cidr, domain-glob o url. Las dos listas son obligatorias y no pueden ir vacias.",
+    "out_of_scope se evalua antes que targets: lo que aparece en las dos listas queda prohibido.",
+    "En un domain-glob el * cubre una sola etiqueta: *.example.com no incluye example.com ni a.b.example.com.",
+    "deny_defaults: los dos valores son obligatorios. Solo un false explicito desactiva el bloqueo de metadatos de nube o de dominios .gov, .mil, .edu e .int.",
+    "rules: quedan registradas para quien lea el archivo; no amplian lo permitido.",
+    "Una entrada mal escrita invalida el archivo completo: sustituye todos los valores entre <> antes de usarlo."
+  ],
+  "version": 2,
+  "authorized_by": "<tu nombre: la persona duena de este codigo>",
   "authorized_at": "<YYYY-MM-DD>",
   "expires": "<YYYY-MM-DDT00:00:00Z>",
   "targets": [
     "local:./"
   ],
   "out_of_scope": [
-    "any deployed or shared environment",
-    "any host, account or data that is not yours"
+    "local:./.env",
+    "<host-de-produccion.example.com>"
   ],
+  "deny_defaults": {
+    "cloud_metadata": true,
+    "sensitive_tlds": true
+  },
   "rules": [
-    "local code and tests only",
-    "dummy users and fixtures, never real data",
-    "evidence stays in this repository"
+    "solo codigo y pruebas locales",
+    "usuarios y fixtures de prueba, nunca datos reales",
+    "la evidencia se queda en este repositorio"
   ]
 }

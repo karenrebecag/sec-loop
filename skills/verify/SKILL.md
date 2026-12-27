@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Works out whether one suspected security bug is real, phase by phase, and ends in a TRUE POSITIVE or FALSE POSITIVE verdict backed by a record whose code citations are checked against the files. Use when asked if a finding is real, exploitable, or a false positive, or when a scanner or another model reported something that needs checking before anyone acts on it. Not for hunting bugs or general code review.
+description: Works out whether one suspected security bug is real, phase by phase, and ends in a TRUE POSITIVE, FALSE POSITIVE or UNVERIFIED verdict backed by a record whose code citations are checked against the files. Use when asked if a finding is real, exploitable, or a false positive, or when a scanner or another model reported something that needs checking before anyone acts on it. Not for hunting bugs or general code review.
 argument-hint: "[finding: file, claim, and where it came from]"
 allowed-tools: Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/sec-loop.mjs" *)
 ---
@@ -15,7 +15,7 @@ The result is a record, `.sec-loop/verifications/<id>.json`, and one command dec
 node "${CLAUDE_PLUGIN_ROOT}/scripts/sec-loop.mjs" check .sec-loop/verifications/<id>.json
 ```
 
-Report a verdict only after it prints `VERIFICATION: OK`. Read `${CLAUDE_SKILL_DIR}/references/record.md` for the record's fields before you start.
+Report a verdict only after it prints `VERIFICATION: OK`, and a `TRUE_POSITIVE` only after `oracle` also reports `discriminating` (step 4). Read `${CLAUDE_SKILL_DIR}/references/record.md` for the record's fields before you start.
 
 ## Thoughts that mean you are about to skip a step
 
@@ -58,6 +58,14 @@ Say what an attacker gains: code execution, more privilege, or data they should 
 
 Always write the attack as pseudocode with the data flow. Add an executable one or a unit test when it can be done locally, or record why not. Write the negative case too: what has to be true for the attack to work, and why it is not true in normal use. For a unit test, use the `sec-loop:regression-test` agent.
 
+A `TRUE_POSITIVE` needs a discriminating oracle. Run the proof twice and save each output to its own file: the positive run (the attack) and a negative control (the same request without the attack). Record both under `phases.poc.oracle` with the patterns that tell them apart, then run:
+
+```
+node "${CLAUDE_PLUGIN_ROOT}/scripts/sec-loop.mjs" oracle .sec-loop/verifications/<id>.json
+```
+
+Only `"verdict": "discriminating"` (exit 0) counts: the control ran and the success pattern does not fire on it. `non_discriminating` means the pattern shows up with or without the bug; `inconclusive` means one of the runs did not leave its signal. Fix the proof or the run, never loosen a pattern until it passes. The exit code of the proof is not judged, only its output. A proof you cannot make discriminating proves nothing in either direction: that is `UNVERIFIED` (step 6), never `FALSE_POSITIVE`.
+
 ## 5. Devil's advocate
 
 Answer the questions in `${CLAUDE_SKILL_DIR}/references/devils-advocate.md`: the first seven on the standard route, all thirteen on the deep one. They argue against the bug and, at the end, for it.
@@ -71,11 +79,19 @@ Apply `${CLAUDE_SKILL_DIR}/references/false-positive-checks.md`, then decide the
 | `process` | Every phase has concrete evidence |
 | `reachability` | The attacker reaches and controls the data at the sink |
 | `real_impact` | Exploiting it gives a real security consequence |
-| `poc_validation` | The proof of concept shows control, trigger, and impact |
+| `poc_validation` | The proof of concept shows control, trigger, and impact, and `oracle` reports `discriminating` |
 | `math_bounds` | The proof shows the bad condition can happen (`"n/a"` when it is not a bounds issue) |
 | `environment` | No protection blocks it completely |
 
-All pass: `TRUE_POSITIVE`. Any fails: `FALSE_POSITIVE`, and the failing gate cites the line that makes it fail. Finish every phase even after one gate fails, so the record is whole.
+Each gate is `true`, `false`, or `"blocked"`. `false` is a refutation: you found the line that makes the gate fail, and you cite it. `"blocked"` means you could not decide it: the proof would not run, the target was unreachable, the code you needed was not there. A test that failed or an environment that got in the way is `"blocked"`, not `false`.
+
+| Verdict | When |
+|---|---|
+| `TRUE_POSITIVE` | Every gate passes and the oracle is `discriminating` |
+| `FALSE_POSITIVE` | At least one gate other than `process` is `false` and cites the line that refutes the finding |
+| `UNVERIFIED` | Nothing refutes it, and a gate is `"blocked"` or `process` is `false` |
+
+An `UNVERIFIED` record carries `constraint` (what blocked the check) and `next` (the discriminating test that would settle it). It is the counterpart of the judge's `NEEDS CODE`: an open question with a named way to close it, not a dismissal. Finish every phase even after one gate fails, so the record is whole.
 
 Run the check. Fix what it lists by going back to the code, never by rewording the record until it passes. If a citation does not match, the line does not say what you thought: read it again and reconsider.
 
@@ -85,4 +101,4 @@ Do step 0 for all of them first. Route each one separately, do the standard ones
 
 ## Report
 
-For each finding: `F-001 TRUE POSITIVE: <what it is>` or `F-001 FALSE POSITIVE: <the gate that failed and why>`, with the record's path. Then the counts. Say that the check confirms the record is complete and its quotes are real, not that the reasoning is right.
+For each finding: `F-001 TRUE POSITIVE: <what it is>`, `F-001 FALSE POSITIVE: <the gate that failed and why>`, or `F-001 UNVERIFIED: <what blocked it and the test that would settle it>`, with the record's path. Then the counts. Say that the check confirms the record is complete and its quotes are real, not that the reasoning is right.

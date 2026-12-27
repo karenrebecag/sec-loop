@@ -1,0 +1,34 @@
+rules:
+  # These scripts run git and test commands on paths, revisions and patterns that come from
+  # findings and plans. They are safe only while every child process gets an argument vector;
+  # one call that goes through a shell turns that input into a command.
+  - id: child-process-shell-string
+    languages: [javascript]
+    severity: ERROR
+    message: >-
+      exec and execSync hand one string to a shell. Use execFile, execFileSync, spawn or
+      spawnSync with an argument array.
+    pattern-either:
+      - pattern: |
+          import { ..., exec, ... } from "$MODULE"
+          ...
+          exec(...)
+      - pattern: |
+          import { ..., execSync, ... } from "$MODULE"
+          ...
+          execSync(...)
+      - pattern: $CP.execSync(...)
+    metadata:
+      cwe: "CWE-78: OS Command Injection"
+
+  - id: child-process-shell-option
+    languages: [javascript]
+    severity: ERROR
+    message: >-
+      shell: true makes the argument vector a shell command line again. Drop the option and
+      pass the program and its arguments separately.
+    patterns:
+      - pattern: "$FN(..., {..., shell: $SHELL, ...}, ...)"
+      - pattern-not: "$FN(..., {..., shell: false, ...}, ...)"
+    metadata:
+      cwe: "CWE-78: OS Command Injection"

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -66,10 +67,9 @@ function setup(t, { packet = CLEAN_PACKET, scope = true, responses = [completion
   t.after(() => rmSync(root, { recursive: true, force: true }))
   mkdirSync(join(root, '.sec-loop/packets'), { recursive: true })
   if (scope) {
-    writeFileSync(
-      join(root, '.sec-loop/scope.json'),
-      JSON.stringify({ authorized_by: 'owner', targets: ['local:./'], expires: new Date(NOW + 86_400_000).toISOString() }),
-    )
+    const scopeText = JSON.stringify({ version: 2, authorized_by: 'owner', authorized_at: '2027-01-01', expires: new Date(NOW + 86_400_000).toISOString(), targets: ['local:./'], out_of_scope: ['local:./.env'], deny_defaults: { cloud_metadata: true, sensitive_tlds: true }, rules: ['local code and tests only'] })
+    writeFileSync(join(root, '.sec-loop/scope.json'), scopeText)
+    writeFileSync(join(root, '.sec-loop/scope.sha256'), `${createHash('sha256').update(scopeText).digest('hex')}\n`)
   }
   writeFileSync(join(root, PACKET), packet)
   const calls = []

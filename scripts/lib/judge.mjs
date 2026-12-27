@@ -5,7 +5,8 @@ import { AbliteratorError, MODELS, chat } from './abliterator.mjs'
 import { MAX_PACKET_BYTES, PACKET_DIR, isPacketPath, opinionLines } from './packet.mjs'
 import { resolveInside } from './paths.mjs'
 import { scanForSecrets } from './scan.mjs'
-import { evaluateScope, readScope } from './scope.mjs'
+import { loadScope } from './scope.mjs'
+import { scopeBindingDecision } from './scope-guard.mjs'
 import { VERDICT_SCHEMA, consistencyWarnings, validateVerdict } from './verdict.mjs'
 
 const PROMPT_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'skills', 'judge', 'references', 'judge-prompt.md')
@@ -28,8 +29,10 @@ export async function judgePacket({ root, packetPath, tier = 'flash', apiKey, de
   if (!settings) return refused(`unknown tier "${tier}": use flash or pro`)
   if (!apiKey) return refused('no Abliterator key is configured: set it with /plugin configure sec-loop, or use the blind-judge agent')
 
-  const scope = evaluateScope(readScope(root), (deps.now || Date.now)())
+  const scope = loadScope(root, (deps.now || Date.now)())
   if (!scope.ok) return refused(`not authorized: ${scope.reason}`)
+  const binding = scopeBindingDecision(root)
+  if (!binding.ok) return refused(`not authorized: ${binding.reason}`)
 
   const resolved = resolveInside(root, packetPath)
   if (!resolved || !isPacketPath(resolved.rel)) {
