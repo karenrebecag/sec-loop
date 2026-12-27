@@ -47,6 +47,8 @@ Run `SL scope` again before each of the steps below. A scope that expired or cha
 
 Run the `break-loop:recon` skill on the target. It reads and probes only, and returns the surfaces by type and risk.
 
+That skill belongs to a companion plugin that is not published. If it is not installed, map the surfaces yourself, reading only: the entry points, the inputs an outsider controls, the authorization boundaries, and the files that hold secrets or configuration. List them by type and risk, and say in the report that recon ran without break-loop.
+
 For each surface, before anything touches it:
 
 ```
@@ -81,6 +83,8 @@ Then follow "Asking the owner". Once `SL escalation <id>` prints `ESCALATION APP
 ## 4. Audit
 
 When every surface has a status, run the `audit-loop:audit` skill on the target and add what it finds to the list as new surfaces for step 2. One pass: findings from the audit do not start another audit.
+
+That skill belongs to a companion plugin for native macOS and iOS apps that is not published. If it is not installed, skip this step and list the audit under what was not verified.
 
 ## Asking the owner
 
