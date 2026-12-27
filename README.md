@@ -29,7 +29,7 @@ A verdict is one of three. `TRUE_POSITIVE` and `FALSE_POSITIVE` are both claims 
 
 ## Autonomous runs
 
-`/sec-loop:orchestrate <target>` runs the loop over a whole target without asking at each reversible, in-scope step. The autonomy is bounded by code, not by prompt:
+`/sec-loop:orchestrate <target>` runs the loop over a whole target without asking at each reversible, in-scope step. Its recon and its closing audit come from two companion plugins, break-loop and audit-loop, that are not published: without them the run maps the surface itself, skips the audit, and says so in its report. Everything else in this README needs only sec-loop. The autonomy is bounded by code, not by prompt:
 
 - **In scope and reversible: it goes on.** Reading code, mapping a surface, writing a record, running a local test.
 - **Not listed yet: it escalates and pauses.** It writes a single-use authorization request, notifies you out of band, and waits. It does not act on the target and does not drop the finding. Only you, from your own terminal and never the session that asked, confirm it — once, and only while the scope has not changed.
