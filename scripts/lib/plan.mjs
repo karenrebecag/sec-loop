@@ -87,6 +87,7 @@ function validateCheck(raw, index) {
   if (MARKER_KINDS.has(raw.kind) && [...argv, ...Object.values(env)].some((value) => value.includes('{side}') || value.includes('SEC_LOOP_SIDE'))) {
     throw new PlanError(`${path} is a ${raw.kind} check and may not reference the revision it runs on`)
   }
+  if (raw.fixture !== undefined && typeof raw.fixture !== 'boolean') throw new PlanError(`${path}.fixture must be true or false`)
   const compare = raw.compare_stream
   if (raw.kind === 'behavior' && !['stdout', 'stderr', 'combined'].includes(compare)) throw new PlanError(`${path}.compare_stream is required for behavior checks`)
   if (raw.kind !== 'behavior' && compare !== undefined) throw new PlanError(`${path}.compare_stream is only valid for behavior checks`)
@@ -100,7 +101,48 @@ function validateCheck(raw, index) {
     env,
     timeout_seconds: timeout,
     ...(compare ? { compare_stream: compare } : {}),
+    ...(raw.fixture === true ? { fixture: true } : {}),
   }
+}
+
+// A fixture is what a check needs that a clean checkout does not have: a database of its own, an
+// environment file. The project supplies the commands; the runner only decides when they run
+// (once per check and per revision) and what happens to what they print.
+function validateFixture(raw) {
+  if (raw === undefined) return null
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new PlanError('fixture must be an object')
+  const command = (value, path) => {
+    if (!Array.isArray(value) || value.length === 0) throw new PlanError(`${path} must be a non-empty argv array; shell strings are forbidden`)
+    const argv = value.map((item) => requireString(item, path))
+    rejectShellString(argv, path)
+    // The same rule as an exploit check: a setup that knows the revision can prepare a different world for each.
+    if (argv.some((item) => item.includes('{side}') || item.includes('SEC_LOOP_SIDE'))) throw new PlanError(`${path} may not reference the revision it runs on`)
+    return argv
+  }
+  const timeout = raw.timeout_seconds ?? 300
+  if (!Number.isInteger(timeout) || timeout < 1 || timeout > 3600) throw new PlanError('fixture.timeout_seconds must be an integer from 1 to 3600')
+  return {
+    setup: command(raw.setup, 'fixture.setup'),
+    ...(raw.teardown === undefined ? {} : { teardown: command(raw.teardown, 'fixture.teardown') }),
+    timeout_seconds: timeout,
+  }
+}
+
+// What a fixture's setup hands to its check: NAME=value lines on stdout. The values are usually
+// credentials of a throwaway database, so they are parsed here and written nowhere.
+export function parseFixtureEnv(stdout) {
+  const variables = {}
+  for (const line of stdout.toString('utf8').split('\n')) {
+    if (line.trim() === '') continue
+    const at = line.indexOf('=')
+    const name = at === -1 ? line : line.slice(0, at)
+    if (at === -1 || !ENV_NAME.test(name)) throw new PlanError('the fixture setup printed a line that is not NAME=value')
+    const upper = name.toUpperCase()
+    if (upper.startsWith('SEC_LOOP_')) throw new PlanError(`the fixture setup may not set ${name}: the runner reserves that variable`)
+    if (FORBIDDEN_ENV.has(upper)) throw new PlanError(`the fixture setup may not set ${name}: it changes which code runs`)
+    variables[name] = line.slice(at + 1)
+  }
+  return variables
 }
 
 function validateOverlay(raw) {
@@ -129,6 +171,9 @@ export function validatePlan(raw) {
   if (!Array.isArray(raw.changed_files) || raw.changed_files.length === 0) throw new PlanError('changed_files must be a non-empty array')
   if (!Array.isArray(raw.checks)) throw new PlanError('checks must be an array')
   const checks = raw.checks.map(validateCheck)
+  const fixture = validateFixture(raw.fixture)
+  const orphan = checks.find((check) => check.fixture)
+  if (orphan && !fixture) throw new PlanError(`check ${orphan.id} asks for the fixture, and the plan defines none`)
   const ids = checks.map((check) => check.id)
   if (new Set(ids).size !== ids.length) throw new PlanError('check ids must be unique')
   return {
@@ -145,6 +190,7 @@ export function validatePlan(raw) {
     changed_files: raw.changed_files.map((file, index) => requireRelative(file, `changed_files[${index}]`)),
     overlay: validateOverlay(raw.overlay),
     links: (raw.links || []).map((link, index) => requireRelative(link, `links[${index}]`)),
+    ...(fixture ? { fixture } : {}),
     checks: checks.toSorted((a, b) => (a.id < b.id ? -1 : 1)),
   }
 }
