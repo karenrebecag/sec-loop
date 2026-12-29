@@ -72,6 +72,8 @@ Before the first run, create `.sec-loop/scope.json` as above. Claude will not wr
 
 ## What you get
 
+**`sec-loop:guide`** is where to start if you do not know the commands. It looks at where you are, explains the next step in plain words, helps you draft the authorization, and gives you the exact line to type. Ask "how do I start?" or type `/sec-loop:guide`.
+
 **`/sec-loop:loop`** runs the whole loop on one finding. **`/sec-loop:orchestrate`** runs it over a whole target under the human gate above. Only you can start either.
 
 **`sec-loop:verify`** answers "is this finding real?" on its own. It traces the data flow, checks exploitability and impact, writes a proof of concept, argues against itself with a fixed list of questions, and decides six gates. The answer is a JSON record, and `sec-loop.mjs check` accepts it only when every phase is there, every line of code it cites says what the record quotes, and the verdict follows from the gates. A `TRUE_POSITIVE` must also survive a discriminating oracle: its recorded proof has to tell the bug apart from its absence.
