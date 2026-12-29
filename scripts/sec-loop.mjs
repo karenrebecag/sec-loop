@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-import { readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { judgePacket } from './lib/judge.mjs'
 import { lockTest } from './lib/lock.mjs'
 import { resolveInside } from './lib/paths.mjs'
 import { scanFiles } from './lib/scan.mjs'
-import { SCOPE_FILE, loadScope, matchTarget } from './lib/scope.mjs'
+import { SCOPE_FILE, STATE_DIR, loadScope, matchTarget } from './lib/scope.mjs'
+import { AuditError, DEFAULT_ROLES, DEFAULT_SCHEMAS, assessCatalog, runAudit, summarize } from './lib/dbaudit.mjs'
 import { CANDIDATE_FILE, importScope, scopeBindingDecision } from './lib/scope-guard.mjs'
 import { EXIT } from './lib/assess.mjs'
 import { PlanError } from './lib/plan.mjs'
@@ -71,6 +72,15 @@ const USAGE = `Usage: sec-loop.mjs <command>
   target <candidate>          decide one path, host, address or URL against the sealed scope
                               (exit 0 IN_SCOPE, 10 ESCALATE: not listed, ask the owner;
                               1 FORBIDDEN or no valid scope: never ask)
+  dbaudit --target <host> [--schema <s>]... [--role <r>]... -- <client argv>
+                              read a Postgres catalog through the owner's own client (it
+                              reads a script on stdin and prints bare rows: psql -At) and
+                              list who can reach what: tables without row level security,
+                              grants and default privileges for outsider roles, functions
+                              and views that run as their owner, publications, public
+                              buckets. Read only; the host must be in the sealed scope.
+                              Writes .sec-loop/dbaudit/NNN.json (exit 0 ran, 1 refused by
+                              the scope, 64 the client failed)
   escalate --action <a> --target <t> --reason <r>
                               ask the owner for a decision the scope does not cover: records
                               a pending request under .sec-loop/escalations, notifies the
@@ -275,6 +285,42 @@ function commandTarget(root, candidate) {
   process.exit(match.ok ? EXIT.clean : match.escalatable ? EXIT.incomplete : EXIT.findings)
 }
 
+// The database is a target like any other: the catalog is read only after the sealed scope
+// lists the host the client connects to. The command cannot see where the client really
+// connects, so the owner names it and the record keeps what was claimed.
+function commandDbaudit(root, args) {
+  const split = args.indexOf('--')
+  const client = split === -1 ? [] : args.slice(split + 1)
+  const own = split === -1 ? args : args.slice(0, split)
+  const options = { schema: [], role: [] }
+  for (let i = 0; i < own.length; i += 2) {
+    const key = own[i]?.slice(2)
+    if (!['target', 'schema', 'role'].includes(key) || !own[i].startsWith('--') || own[i + 1] === undefined) fail(`dbaudit: unknown or incomplete option: ${own[i]}`)
+    if (key === 'target') options.target = own[i + 1]
+    else options[key].push(own[i + 1])
+  }
+  if (!options.target) fail('dbaudit needs --target <the host the client connects to>')
+  const loaded = loadScope(root, Date.now())
+  const sealed = loaded.ok ? scopeBindingDecision(root) : loaded
+  const match = sealed.ok ? matchTarget(loaded, options.target) : { ok: false, reason: `no valid scope: ${sealed.reason}` }
+  if (!match.ok) fail(`DBAUDIT REFUSED (${options.target}: ${match.reason})`, EXIT.findings)
+  try {
+    const settings = { schemas: options.schema.length ? options.schema : DEFAULT_SCHEMAS, roles: options.role.length ? options.role : DEFAULT_ROLES }
+    const catalog = runAudit(client, settings)
+    const surfaces = assessCatalog(catalog)
+    const parent = join(root, STATE_DIR, 'dbaudit')
+    mkdirSync(parent, { recursive: true })
+    const taken = readdirSync(parent).map((name) => /^(\d{3})\.json$/.exec(name)?.[1]).filter(Boolean).map(Number)
+    const output = join(parent, `${String(Math.max(0, ...taken) + 1).padStart(3, '0')}.json`)
+    writeFileSync(output, `${JSON.stringify({ target: options.target, ...settings, client: client[0], surfaces, catalog }, null, 2)}\n`)
+    for (const surface of surfaces.filter((candidate) => candidate.level === 'review')) process.stdout.write(`REVIEW ${surface.rule} ${surface.object}: ${surface.detail}\n`)
+    process.stdout.write(`${JSON.stringify({ status: 'complete', ...summarize(surfaces), output })}\n`)
+  } catch (error) {
+    if (error instanceof AuditError) fail(`dbaudit: ${error.message}`, EXIT.invalid)
+    throw error
+  }
+}
+
 function commandEscalate(root, args) {
   const { action, target, reason } = parseOptions(args, ['--action', '--target', '--reason'])
   const result = requestEscalation(root, { action, target, reason, actor: detectActor(), nowMs: Date.now() })
@@ -331,6 +377,7 @@ else if (command === 'plan') commandPlan(root, rest)
 else if (command === 'validate') await commandValidate(root, rest)
 else if (command === 'ablate') await commandAblate(root, rest)
 else if (command === 'target') commandTarget(root, rest[0])
+else if (command === 'dbaudit') commandDbaudit(root, rest)
 else if (command === 'escalate') commandEscalate(root, rest)
 else if (command === 'resume') commandResume(root, rest)
 else if (command === 'escalation') commandEscalation(root, rest[0])
