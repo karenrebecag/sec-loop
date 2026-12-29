@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { assessChecks, exitCodeFor } from '../lib/assess.mjs'
 import { markerPresent } from '../lib/execute.mjs'
-import { PlanError, resolveForwardedEnv, validatePlan } from '../lib/plan.mjs'
+import { PlanError, parseFixtureEnv, resolveForwardedEnv, validatePlan } from '../lib/plan.mjs'
 import { runPlan, scaffoldPlan } from '../lib/validate.mjs'
 
 const VULNERABLE = 'export const getNote = (store, user, id) => store.get(id) ?? null\n'
@@ -175,4 +175,97 @@ test('assess: with a failed harness control, failures are withheld instead of bl
   const assessment = assessChecks(checks)
   assert.deepEqual(assessment.findings, [])
   assert.ok(assessment.gaps.some((gap) => gap.check_id === 'regression' && gap.reason.includes('harness controls')))
+})
+
+// Assembled at run time: a literal here would be a secret-shaped line in a tracked file, which the repository's own scan refuses.
+const SECRET = ['s3cret', 'fixture', 'value'].join('-')
+const filesUnder = (dir) => readdirSync(dir, { withFileTypes: true, recursive: true }).filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name))
+
+function fixturePlan(setupSource, torn) {
+  // By length, not by value: the helper is archived as evidence and must not carry the secret itself.
+  const needsToken = `if ((process.env.FIXTURE_TOKEN ?? '').length !== ${SECRET.length}) process.exit(3)\n`
+  const helpers = {
+    ...HELPERS,
+    'exploit.mjs': HELPERS['exploit.mjs'].replace('const leaked', `${needsToken}const leaked`),
+    'setup.mjs': setupSource,
+    'teardown.mjs': `import { appendFileSync } from 'node:fs'\nappendFileSync(${JSON.stringify(torn)}, process.env.FIXTURE_TOKEN + '\\n')\n`,
+  }
+  const fixture = { setup: [process.execPath, '{plan_dir}/setup.mjs'], teardown: [process.execPath, '{plan_dir}/teardown.mjs'], timeout_seconds: 60 }
+  return { helpers, fixture }
+}
+
+test('RB-fixture: a check gets what the setup prints, per run, and the values never reach the evidence', async () => {
+  const torn = join(mkdtempSync(join(tmpdir(), 'sec-loop-torn-')), 'log')
+  const { helpers, fixture } = fixturePlan(`console.log('FIXTURE_TOKEN=' + ${JSON.stringify(SECRET.split('-'))}.join('-'))\n`, torn)
+  const { root, planPath, plan } = project(FIXED, helpers)
+  try {
+    writeFileSync(planPath, JSON.stringify({ ...plan, fixture, checks: FULL.map((c) => (c.id === 'b-exploit' ? { ...c, fixture: true } : c)) }))
+    const { exitCode, output, result } = await runPlan({ root, planPath })
+    assert.equal(exitCode, 0)
+    const exploit = result.checks.find((c) => c.id === 'b-exploit')
+    assert.deepEqual(exploit.runs.base.fixture_env, ['FIXTURE_TOKEN'])
+    assert.match(exploit.runs.base.fixture_setup_sha256, /^[0-9a-f]{64}$/)
+    assert.equal(exploit.runs.base.marker, true)
+    assert.equal(result.checks.find((c) => c.id === 'a-control').runs.base.fixture_env, undefined)
+    // One setup and one teardown per revision, and teardown received what setup handed over.
+    assert.deepEqual(readFileSync(torn, 'utf8').trim().split('\n'), [SECRET, SECRET])
+    const leaks = filesUnder(output).filter((file) => readFileSync(file).includes(SECRET))
+    assert.deepEqual(leaks, [])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('RB-fixture: a setup that fails is a gap, and its output is not kept', async () => {
+  const torn = join(mkdtempSync(join(tmpdir(), 'sec-loop-torn-')), 'log')
+  const { helpers, fixture } = fixturePlan(`console.error(${JSON.stringify(SECRET.split('-'))}.join('-'))\nprocess.exit(2)\n`, torn)
+  const { root, planPath, plan } = project(FIXED, helpers)
+  try {
+    writeFileSync(planPath, JSON.stringify({ ...plan, fixture, checks: FULL.map((c) => (c.id === 'b-exploit' ? { ...c, fixture: true } : c)) }))
+    const { exitCode, output, result } = await runPlan({ root, planPath })
+    assert.equal(exitCode, 10)
+    assert.match(result.assessment.gaps.map((g) => g.reason).join(' '), /fixture setup failed/)
+    assert.deepEqual(filesUnder(output).filter((file) => readFileSync(file).includes(SECRET)), [])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('RB-fixture: the plan refuses a check that asks for a fixture nobody defined, and a setup that knows its revision', () => {
+  const { root, plan } = project()
+  try {
+    assert.throws(() => validatePlan({ ...plan, checks: [{ ...FULL[0], fixture: true }] }), /defines none/)
+    assert.throws(() => validatePlan({ ...plan, fixture: { setup: ['sh', '-c', 'echo A=1'] }, checks: [] }), /shell command string/)
+    assert.throws(() => validatePlan({ ...plan, fixture: { setup: ['node', 'x.mjs', '{side}'] }, checks: [] }), /revision it runs on/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('RB-fixture: what a setup prints may not take over the runner or change which code runs', () => {
+  const url = ['postgres:/', 'u:p@h', 'db?a=b'].join('/')
+  assert.deepEqual(parseFixtureEnv(Buffer.from(`DATABASE_URL=${url}\n\nX=\n`)), { DATABASE_URL: url, X: '' })
+  assert.throws(() => parseFixtureEnv(Buffer.from('SEC_LOOP_SIDE=base\n')), /reserves/)
+  assert.throws(() => parseFixtureEnv(Buffer.from('NODE_OPTIONS=--require ./x\n')), /changes which code runs/)
+  assert.throws(() => parseFixtureEnv(Buffer.from('creating database...\n')), /not NAME=value/)
+})
+
+test('scaffold: a project that ignores the state directory can still be planned', () => {
+  const root = mkdtempSync(join(tmpdir(), 'sec-loop-validate-'))
+  try {
+    git(root, 'init', '-q', '-b', 'main')
+    git(root, 'config', 'user.email', 'test@example.invalid')
+    git(root, 'config', 'user.name', 'test')
+    writeFileSync(join(root, 'lib.mjs'), VULNERABLE)
+    writeFileSync(join(root, '.gitignore'), '.sec-loop/\n')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-q', '-m', 'vulnerable')
+    mkdirSync(join(root, '.sec-loop'), { recursive: true })
+    writeFileSync(join(root, '.sec-loop', 'note'), 'state\n')
+    writeFileSync(join(root, 'lib.mjs'), FIXED)
+    const { plan } = scaffoldPlan({ root, caseId: 'F-001', summary: 'getNote returns any note', base: 'HEAD' })
+    assert.deepEqual(plan.changed_files, ['lib.mjs'])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })

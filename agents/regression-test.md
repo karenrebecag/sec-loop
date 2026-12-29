@@ -13,6 +13,7 @@ One test file, in the project's existing test framework and layout. Find how the
 - **The oracle.** Assert the invariant from the attacker's side: the other user's note is not returned, the unsigned token is rejected. Assert the outcome, not a status code alone and not an internal detail.
 - **The control.** In the same file, assert that the legitimate case still works: the owner reads their own note. A fix that blocks everyone would otherwise pass.
 - **Local only.** Call the code directly or through the project's in-process test server, with dummy users and fixtures. No network, no deployed service, no real data.
+- **Where the rule is enforced.** When the invariant is a grant, a row level security policy or a database function, write the test in SQL with the database test runner the project already has, against a local database. A test that goes through the application would pass or fail for the application's reasons.
 - **A message that names the rule.** The test name states the invariant, so its failure output says what broke.
 - **The reached marker.** Do all the setup and call the vulnerable code first, keeping the results in variables. Then print the value of the environment variable `SEC_LOOP_REACHED_MARKER` on a line of its own on stdout, and only then assert. Nothing but assertions may come after the marker. The validator rejects a red run that never printed it, because a test that dies on an import is red too. When you run the test yourself the variable is not set, so the line reads `undefined`: that is expected, and `validate` sets it.
 

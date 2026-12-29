@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { constants, tmpdir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path'
-import { MARKER_KINDS, PlanError, REACHED_MARKER, expectedExit } from './plan.mjs'
+import { MARKER_KINDS, PlanError, REACHED_MARKER, expectedExit, parseFixtureEnv } from './plan.mjs'
 import { sha256 } from './revisions.mjs'
 
 // Runs one check on one revision and records what happened. Each run gets its own scratch
@@ -24,12 +24,13 @@ function expand(value, paths, side) {
   return side === null ? expanded : expanded.replaceAll('{side}', side)
 }
 
-function buildEnv(check, paths, side, context) {
+function buildEnv(check, paths, side, context, fixtureEnv = {}) {
   const inherited = Object.fromEntries(BASE_ENV_KEYS.filter((key) => key in process.env).map((key) => [key, process.env[key]]))
   const own = Object.fromEntries(Object.entries(check.env).map(([key, value]) => [key, expand(value, paths, side)]))
   return {
     ...inherited,
     ...context.forwardedEnv,
+    ...fixtureEnv,
     ...own,
     SEC_LOOP_CHECKOUT: paths.checkout,
     SEC_LOOP_SCRATCH: paths.scratch,
@@ -126,6 +127,40 @@ function materializePlanDir(artifacts, target) {
   }
 }
 
+// The temporary directories of a run. A test runner can leave a child that is still writing its
+// cache when the check exits, and a single pass then fails with ENOTEMPTY and loses the run.
+const removeTree = (dir) => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+
+// Runs the plan's fixture setup for one check on one revision. Its output goes to a private
+// directory that is deleted, never to the evidence: what it prints is the access to whatever it
+// created. Only the names of the variables and the exit codes are recorded.
+async function setUpFixture(fixture, check, paths, context, capture) {
+  const env = { ...buildEnv({ ...check, env: {} }, paths, null, context), SEC_LOOP_FIXTURE_DIR: paths.fixtureDir }
+  const argv = fixture.setup.map((argument) => expand(argument, paths, null))
+  // The script is evidence even though its output is not: a reviewer has to see what prepared the run.
+  const files = archiveArgvFiles(argv, fixture.setup, paths.checkout, env, context.evidence, [paths.checkout, paths.planDir])
+  const out = openSync(join(capture, 'fixture-out'), 'w')
+  const err = openSync(join(capture, 'fixture-err'), 'w')
+  const outcome = await runProcess(argv, { cwd: paths.checkout, env, stdout: out, stderr: err, timeoutSeconds: fixture.timeout_seconds })
+  closeSync(out)
+  closeSync(err)
+  if (outcome.status !== 'completed' || outcome.exitCode !== 0) {
+    throw new PlanError(`fixture setup failed for ${check.id} (${outcome.status}, exit ${outcome.exitCode}); its output is not kept, run it by hand to read it`)
+  }
+  return { variables: parseFixtureEnv(readFileSync(join(capture, 'fixture-out'))), env, sha256: files.find((record) => record.index !== 0 && record.archived)?.sha256 ?? files[0]?.sha256 ?? null }
+}
+
+async function tearDownFixture(fixture, paths, env, capture) {
+  if (!fixture.teardown) return null
+  const argv = fixture.teardown.map((argument) => expand(argument, paths, null))
+  const sink = openSync(join(capture, 'fixture-teardown'), 'w')
+  try {
+    return (await runProcess(argv, { cwd: paths.checkout, env, stdout: sink, stderr: sink, timeoutSeconds: fixture.timeout_seconds })).exitCode
+  } finally {
+    closeSync(sink)
+  }
+}
+
 export async function executeCheck(check, side, checkout, context, sequence) {
   const cwd = resolve(checkout, check.cwd)
   if (!isInside(checkout, cwd)) throw new PlanError(`check ${check.id} cwd escaped its checkout`)
@@ -137,11 +172,15 @@ export async function executeCheck(check, side, checkout, context, sequence) {
   const scratch = mkdtempSync(join(tmpdir(), 'sec-loop-check-'))
   const planRoot = mkdtempSync(join(tmpdir(), 'sec-loop-plan-'))
   const capture = mkdtempSync(join(tmpdir(), 'sec-loop-out-'))
+  const fixtureDir = mkdtempSync(join(tmpdir(), 'sec-loop-fixture-'))
+  const paths = { checkout, scratch, planDir: join(planRoot, 'plan'), fixtureDir }
+  const fixture = check.fixture ? context.fixture : null
+  let prepared = null
   try {
-    const paths = { checkout, scratch, planDir: join(planRoot, 'plan') }
     materializePlanDir(context.planArtifacts, paths.planDir)
+    if (fixture) prepared = await setUpFixture(fixture, check, paths, context, capture)
     const argv = check.argv.map((argument) => expand(argument, paths, visibleSide))
-    const env = buildEnv(check, paths, visibleSide, context)
+    const env = buildEnv(check, paths, visibleSide, context, prepared?.variables)
     const argvFiles = archiveArgvFiles(argv, check.argv, cwd, env, context.evidence, [checkout, paths.planDir])
 
     const stdoutFd = openSync(join(capture, 'out'), 'w')
@@ -175,9 +214,12 @@ export async function executeCheck(check, side, checkout, context, sequence) {
       stderr: `${stem}.stderr`,
       stderr_sha256: sha256(stderr),
       error: outcome.error,
+      ...(prepared ? { fixture_env: Object.keys(prepared.variables).toSorted(), fixture_setup_sha256: prepared.sha256 } : {}),
     }
   } finally {
-    for (const dir of [scratch, planRoot, capture]) rmSync(dir, { recursive: true, force: true })
+    // Teardown runs even when the check threw, with what setup handed over: it has to find what to remove.
+    if (prepared) await tearDownFixture(fixture, paths, { ...prepared.env, ...prepared.variables }, capture).catch(() => null)
+    for (const dir of [scratch, planRoot, capture, fixtureDir]) removeTree(dir)
   }
 }
 

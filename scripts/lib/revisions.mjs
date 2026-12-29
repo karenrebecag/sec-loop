@@ -26,6 +26,15 @@ export function git(cwd, args, options = {}) {
 
 const text = (cwd, args, options) => git(cwd, args, options).toString('utf8').trim()
 
+function stateIsIgnored(root) {
+  try {
+    git(root, ['check-ignore', '-q', '.sec-loop'])
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function resolveCommit(root, ref) {
   try {
     return text(root, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])
@@ -62,7 +71,9 @@ export function workingTreePatch(root, base) {
   const env = { ...process.env, GIT_INDEX_FILE: join(scratch, 'index') }
   try {
     git(root, ['read-tree', 'HEAD'], { env })
-    git(root, ['add', '-A', '--', '.', STATE_EXCLUDE], { env })
+    // git refuses an exclude pathspec that names an ignored path, and a project that ignores the
+    // state directory is the normal case. An ignored directory is not added anyway.
+    git(root, ['add', '-A', '--', '.', ...(stateIsIgnored(root) ? [] : [STATE_EXCLUDE])], { env })
     const range = ['--cached', base, '--', '.', STATE_EXCLUDE]
     return {
       bytes: git(root, ['diff', '--binary', '--no-ext-diff', ...range], { env }),

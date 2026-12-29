@@ -80,6 +80,8 @@ Then fill in `checks` in `.sec-loop/plans/<id>/plan.json`. Read `${CLAUDE_SKILL_
 | `security` | A neighbouring safety property the fix could break | Passes on both |
 | `suite` | The project's tests for the area | Passes on the patch |
 
+A check that needs a database or an environment file asks for the plan's `fixture` (`"fixture": true`); the reference describes it. Without one, such a test fails on both revisions and the result calls it a gap.
+
 If no honest check exists for a kind, leave it out. The result will list it as a gap, which is the truth. Do not add a check that cannot fail.
 
 ```

@@ -51,6 +51,36 @@ A failing run without the marker is recorded as a gap, never as a reproduction: 
 
 For `behavior`, print only deterministic output: no timestamps, random ids, absolute paths, or durations. With a test runner that prints timings on stdout, write the value to stderr and compare `stderr`.
 
+## A fixture, when a check needs more than the checkout
+
+A clean checkout has no database and no environment file, so a test that needs either fails there on both revisions and proves nothing. A plan can define one `fixture`, and a check asks for it with `"fixture": true`:
+
+```json
+"fixture": {
+  "setup": ["sh", "{plan_dir}/fixture-up.sh"],
+  "teardown": ["sh", "{plan_dir}/fixture-down.sh"],
+  "timeout_seconds": 120
+}
+```
+
+- `setup` runs before the check, once per check and per revision, in the checkout, and does not know which revision it is on. It creates what the check needs: a database cloned from an already migrated template, a container, a link to a local environment file.
+- Every line it prints on stdout must be `NAME=value`. Those variables are given to the check and to `teardown`. Nothing else may be printed there.
+- What `setup` prints is kept nowhere: not its stdout, not its stderr. The result records the names of the variables, the hash of the script, and nothing more. The script itself is archived, so do not write a credential into it; read it from where the project keeps it.
+- `teardown` runs after the check, also when the check failed, and removes what `setup` created.
+- A `setup` that fails makes the check a gap. Run it by hand to see why.
+- Give each run its own database. Two revisions that share one leave each other data, and the second run stops being evidence. `SEC_LOOP_FIXTURE_DIR` is a private directory for the run, deleted afterwards.
+- A file the scope lists under `out_of_scope` stays out of reach of a fixture too. If the tests need it, the owner changes the scope first.
+
+A check still prints whatever its test prints. A test that logs its connection string writes it into the evidence: read the raw output before sharing a result.
+
+## A finding in the database
+
+When the invariant lives in the database (a grant, a row level security policy, a function that runs as its owner), write the test where the rule is enforced: in SQL, with the database's own test runner, and not through the application. The `exploit` and `variant` checks then run that runner as their `argv`, with the fixture supplying the database.
+
+The reached marker still applies, and a SQL file cannot read an environment variable. Use a script file as the check: it runs the setup statements, prints the marker, then runs the file that holds only the assertions.
+
+`SL dbaudit` gives the starting list for this kind of finding: it reads the catalog and prints which tables, views, functions and default privileges an outsider role can reach.
+
 ## Reading the result
 
 `findings` are failures the recorded runs support: the patch needs repair. `gaps` are evidence that is missing or cannot be interpreted. They are separate on purpose, and one does not cancel the other. A failed `control` turns every finding into a gap, since a broken harness explains nothing. `suite` runs on the baseline only when it failed on the patch, to tell a regression from a suite that was already red.

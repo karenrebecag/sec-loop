@@ -100,6 +100,8 @@ node scripts/sec-loop.mjs ablate   .sec-loop/plans/F-001/plan.json    # do the t
 
 During an autonomous run, `escalate`, `resume`, `escalation`, and `step` drive the human gate and the circuit breakers; `resume` is the owner's, and the hook denies it to the session.
 
+`dbaudit` reads a Postgres catalog through your own client and lists what an outsider role can reach; it is where a database finding usually starts. A check that needs a database gets one from the plan's `fixture`.
+
 `plan` pins the baseline commit, the patch, and the locked tests. `validate` then runs every check of the plan in clean checkouts of both revisions and writes a report with the raw output of each run. A plan has seven kinds of check:
 
 | Kind | Proves |

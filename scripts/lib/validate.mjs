@@ -134,7 +134,7 @@ export async function runPlan({ root, planPath, allowEnv = [] }) {
   const pins = verifyPins(root, planDir, plan)
   const planArtifacts = snapshotPlanDir(planDir, planPath)
   const output = nextOutputDir(planDir)
-  const context = { evidence: output, planArtifacts, forwardedEnv, caseId: plan.case_id }
+  const context = { evidence: output, planArtifacts, forwardedEnv, caseId: plan.case_id, fixture: plan.fixture ?? null }
   // Evidence file names follow plan order, whatever order the runs actually happened in.
   const slots = plan.checks.flatMap((check) => ['base', 'patched'].map((side) => `${check.id}/${side}`))
   const sequenceOf = (check, side) => slots.indexOf(`${check.id}/${side}`) + 1
@@ -195,6 +195,7 @@ export function scaffoldPlan({ root, caseId, summary, base, patched, refresh = f
     changed_files: patch.files,
     overlay: locked.map(([path, entry]) => ({ path, sha256: entry.sha256 })),
     links: linkable ? ['node_modules'] : [],
+    ...(previous.fixture ? { fixture: previous.fixture } : {}),
     checks: previous.checks || [],
   }
   validatePlan(plan)

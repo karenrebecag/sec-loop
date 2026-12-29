@@ -148,7 +148,7 @@ export async function runAblation({ root, planPath, allowEnv = [] }) {
   }))
 
   const output = nextOutputDir(planDir, ABLATIONS)
-  const context = { evidence: output, planArtifacts, forwardedEnv, caseId: plan.case_id }
+  const context = { evidence: output, planArtifacts, forwardedEnv, caseId: plan.case_id, fixture: plan.fixture ?? null }
   const checkouts = createCheckouts(root, plan, pins)
   const outcomes = new Map(checks.map((check) => [check.id, { reference: null, units: {} }]))
   let sequence = 0

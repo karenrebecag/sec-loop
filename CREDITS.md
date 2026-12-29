@@ -33,6 +33,10 @@ sec-loop is built on ideas from open source projects and published research. Eac
 | [Words Speak Louder Than Code](https://arxiv.org/abs/2606.30587) (arXiv:2606.30587) | Framing and a stated prior verdict move a model's security verdict without improving its accuracy. This is why the judge is blind. |
 | [Prompting Strategies and Confidence Filtering in Agentic LLM Vulnerability Detection](https://arxiv.org/abs/2612.35982) (arXiv:2612.35982) | A checklist of concrete exploit evidence separates real findings from wrong ones better than the model's own confidence. This is the five-item checklist in the judge prompt. |
 
+## Database audit
+
+The questions `dbaudit` asks of a catalog (is row level security on, who holds grants, which functions and views run as their owner) are the ones Supabase's database advisors ask, documented in [Row Level Security](https://supabase.com/docs/guides/database/postgres/row-level-security) and [Securing your API](https://supabase.com/docs/guides/api/securing-your-api). The queries here were written from the PostgreSQL catalog documentation; none of the advisors' code is used. Testing a database rule in SQL follows the pgTAP approach Supabase documents in [Test Row Level Security policies with pgTAP](https://supabase.com/docs/guides/database/postgres/testing-row-level-security).
+
 ## Related tools
 
 sec-loop starts from a finding you already have. These projects find them:
